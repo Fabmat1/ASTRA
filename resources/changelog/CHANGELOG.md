@@ -24,7 +24,7 @@
 ## v0.11.1 (2026-11-30)
 
 ### Changed
-- Updated Instrument Map Visuals
+- Updated instrument map visuals
 
 ## v0.11.0 (2026-11-26)
 
