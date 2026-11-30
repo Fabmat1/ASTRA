@@ -24,7 +24,7 @@
 ## v0.11.1 (2026-11-30)
 
 ### Changed
-- Updated instrument map visuals: the map wraps around left and right, scroll to zoom, Shift+scroll to pan sideways, drag to move.
+- Updated Instrument Map Visuals
 
 ## v0.11.0 (2026-11-26)
 
