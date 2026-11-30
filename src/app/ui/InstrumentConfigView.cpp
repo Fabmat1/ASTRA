@@ -12,6 +12,9 @@
 #include <QPainter>
 #include <QPaintEvent>
 #include <QMouseEvent>
+#include <QWheelEvent>
+#include <QApplication>
+#include <cmath>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QFormLayout>
@@ -63,6 +66,7 @@ WorldMapWidget::WorldMapWidget(QWidget* parent)
     setMouseTracking(true);
     setMinimumSize(400, 220);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    setCursor(Qt::OpenHandCursor);
 }
 
 void WorldMapWidget::setInstruments(
@@ -74,70 +78,183 @@ void WorldMapWidget::setInstruments(
 
 void WorldMapWidget::setSelectedInstrumentId(const QString& id)
 {
-    if (_selectedId != id) {
-        _selectedId = id;
-        update();
-    }
+    if (_selectedId == id)
+        return;
+    _selectedId = id;
+
+    auto it = std::find_if(_instruments.begin(), _instruments.end(),
+        [&](const auto& i) { return i->getId() == id; });
+    if (it != _instruments.end() && !(*it)->isSpaceBased())
+        ensureVisible((*it)->getLatitude(), (*it)->getLongitude());
+    update();
 }
 
-const QVector<QPolygonF>& WorldMapWidget::coastlines()
+void WorldMapWidget::resetView()
 {
-    static const QVector<QPolygonF> s_coastlines = loadCoastlinePolygons();
-    return s_coastlines;
+    _centerLon = 0.0;
+    _centerLat = 0.0;
+    _zoom = 1.0;
+    clampView();
+    update();
 }
 
-QRectF WorldMapWidget::mapRect() const
+const QPainterPath& WorldMapWidget::coastlinePath()
 {
-    const double pad = 10.0;
-    double aw = width()  - 2 * pad;
-    double ah = height() - 2 * pad;
-    double mw, mh;
-    if (aw / ah > 2.0) {
-        mh = ah;
-        mw = mh * 2.0;
-    } else {
-        mw = aw;
-        mh = mw / 2.0;
-    }
-    return QRectF((width() - mw) / 2.0, (height() - mh) / 2.0, mw, mh);
+    // Built once in degrees (x = lon, y = lat); painted per tile through a transform.
+    static const QPainterPath s_path = [] {
+        QPainterPath path;
+        path.setFillRule(Qt::WindingFill);
+        for (const auto& poly : loadCoastlinePolygons())
+            path.addPolygon(poly);
+        return path;
+    }();
+    return s_path;
+}
+
+double WorldMapWidget::pixelsPerDegree() const
+{
+    // Zoom 1 fits the full latitude range to the widget height.
+    return std::max(1, height()) / 180.0 * _zoom;
+}
+
+double WorldMapWidget::tileOriginX() const
+{
+    return width() / 2.0 + (-180.0 - _centerLon) * pixelsPerDegree();
+}
+
+static double wrapLon(double lon)
+{
+    return std::remainder(lon, 360.0);  // [-180, 180]
 }
 
 QPointF WorldMapWidget::geoToWidget(double lat, double lon) const
 {
-    QRectF mr = mapRect();
-    double x = mr.left() + (lon + 180.0) / 360.0 * mr.width();
-    double y = mr.top()  + (90.0 - lat)  / 180.0 * mr.height();
-    return {x, y};
+    // Nearest copy of the point to the view centre.
+    const double ppd = pixelsPerDegree();
+    return {width() / 2.0 + wrapLon(lon - _centerLon) * ppd,
+            height() / 2.0 - (lat - _centerLat) * ppd};
+}
+
+void WorldMapWidget::clampView()
+{
+    _zoom = std::clamp(_zoom, 1.0, 32.0);
+    _centerLon = wrapLon(_centerLon);
+    const double halfSpan = height() / 2.0 / pixelsPerDegree();
+    if (halfSpan >= 90.0)
+        _centerLat = 0.0;
+    else
+        _centerLat = std::clamp(_centerLat, -90.0 + halfSpan, 90.0 - halfSpan);
+}
+
+void WorldMapWidget::panBy(double dxPx, double dyPx)
+{
+    const double ppd = pixelsPerDegree();
+    _centerLon -= dxPx / ppd;
+    _centerLat += dyPx / ppd;
+    clampView();
+    update();
+}
+
+void WorldMapWidget::zoomAt(const QPointF& pos, double factor)
+{
+    const double ppd0 = pixelsPerDegree();
+    const double lonAt = _centerLon + (pos.x() - width() / 2.0) / ppd0;
+    const double latAt = _centerLat + (height() / 2.0 - pos.y()) / ppd0;
+
+    _zoom = std::clamp(_zoom * factor, 1.0, 32.0);
+    const double ppd1 = pixelsPerDegree();
+    _centerLon = lonAt - (pos.x() - width() / 2.0) / ppd1;
+    _centerLat = latAt - (height() / 2.0 - pos.y()) / ppd1;
+    clampView();
+    update();
+}
+
+void WorldMapWidget::ensureVisible(double lat, double lon)
+{
+    if (width() <= 0 || height() <= 0)
+        return;
+    const QRectF inner = QRectF(rect()).adjusted(30, 20, -30, -20);
+    if (inner.contains(geoToWidget(lat, lon)))
+        return;
+    _centerLon = lon;
+    _centerLat = lat;
+    clampView();
+}
+
+QString WorldMapWidget::instrumentAt(const QPointF& pos) const
+{
+    const double hitRadius = 12.0;
+    const double period = 360.0 * pixelsPerDegree();
+    double bestDist = hitRadius;
+    QString bestId;
+
+    for (const auto& inst : _instruments) {
+        if (inst->isSpaceBased()) continue;
+        const QPointF pt = geoToWidget(inst->getLatitude(), inst->getLongitude());
+        double dx = pos.x() - pt.x();
+        dx -= period * std::round(dx / period);   // nearest tiled copy
+        const double d = std::hypot(dx, pos.y() - pt.y());
+        if (d < bestDist) {
+            bestDist = d;
+            bestId = inst->getId();
+        }
+    }
+    return bestId;
 }
 
 void WorldMapWidget::drawGrid(QPainter& p)
 {
+    const double ppd = pixelsPerDegree();
+    const double period = 360.0 * ppd;
+    const double x0 = tileOriginX();
+    const double yTop = geoToWidget(90, 0).y();
+    const double yBot = geoToWidget(-90, 0).y();
+
     QPen gridPen(QColor(255, 255, 255, 25), 0.5);
     p.setPen(gridPen);
-
     for (int lat = -60; lat <= 60; lat += 30) {
-        p.drawLine(geoToWidget(lat, -180), geoToWidget(lat, 180));
+        if (lat == 0) continue;
+        const double y = geoToWidget(lat, 0).y();
+        p.drawLine(QPointF(0, y), QPointF(width(), y));
     }
-    for (int lon = -150; lon <= 150; lon += 30) {
-        p.drawLine(geoToWidget(90, lon), geoToWidget(-90, lon));
+
+    const int kMin = int(std::floor(-x0 / period)) - 1;
+    const int kMax = int(std::ceil((width() - x0) / period));
+    for (int k = kMin; k <= kMax; ++k) {
+        for (int lon = -180; lon < 180; lon += 30) {
+            const double x = x0 + k * period + (lon + 180.0) * ppd;
+            if (x < -1 || x > width() + 1) continue;
+            p.drawLine(QPointF(x, yTop), QPointF(x, yBot));
+        }
     }
 
     QPen eqPen(QColor(255, 255, 255, 50), 0.5, Qt::DashLine);
     p.setPen(eqPen);
-    p.drawLine(geoToWidget(0, -180), geoToWidget(0, 180));
+    const double yEq = geoToWidget(0, 0).y();
+    p.drawLine(QPointF(0, yEq), QPointF(width(), yEq));
 }
 
 void WorldMapWidget::drawCoastlines(QPainter& p)
 {
-    p.setPen(QPen(QColor(80, 130, 80), 1.0));
-    p.setBrush(QColor(55, 85, 55));
+    QPen pen(QColor(80, 130, 80), 1.0);
+    pen.setCosmetic(true);
 
-    for (const auto& geoPoly : coastlines()) {
-        QPolygonF screenPoly;
-        screenPoly.reserve(geoPoly.size());
-        for (const auto& pt : geoPoly)
-            screenPoly << geoToWidget(pt.y(), pt.x());
-        p.drawPolygon(screenPoly);
+    const double ppd = pixelsPerDegree();
+    const double period = 360.0 * ppd;
+    const double x0 = tileOriginX();
+    const double yEq = height() / 2.0 + _centerLat * ppd;
+
+    const int kMin = int(std::floor(-x0 / period));
+    const int kMax = int(std::ceil((width() - x0) / period)) - 1;
+    for (int k = kMin; k <= kMax; ++k) {
+        p.save();
+        // lon -> x0 + k*period + (lon + 180) * ppd,  lat -> yEq - lat * ppd
+        p.setTransform(QTransform(ppd, 0, 0, -ppd,
+                                  x0 + k * period + 180.0 * ppd, yEq));
+        p.setPen(pen);
+        p.setBrush(QColor(55, 85, 55));
+        p.drawPath(coastlinePath());
+        p.restore();
     }
 }
 
@@ -146,29 +263,50 @@ void WorldMapWidget::drawInstruments(QPainter& p)
     QFont labelFont = font();
     labelFont.setPointSize(8);
     p.setFont(labelFont);
+    const QFontMetricsF fm(labelFont);
 
+    const double period = 360.0 * pixelsPerDegree();
+
+    auto drawOne = [&](const Instrument& inst, bool selected, bool hovered) {
+        const QPointF base = geoToWidget(inst.getLatitude(), inst.getLongitude());
+        const double radius = selected ? 6.0 : (hovered ? 5.0 : 3.5);
+        const QColor fill = selected ? QColor(255, 200, 50)
+                          : hovered  ? QColor(255, 160, 40)
+                                     : QColor(220, 220, 230);
+        const QColor textColor = selected ? QColor(255, 220, 80)
+                                          : QColor(200, 200, 210);
+        const double labelW = fm.horizontalAdvance(inst.getName()) + radius + 8;
+
+        // Every tiled copy that can reach into the widget, label included.
+        const int kMin = int(std::floor((-labelW - base.x()) / period));
+        const int kMax = int(std::ceil((width() + radius - base.x()) / period));
+        for (int k = kMin; k <= kMax; ++k) {
+            const QPointF pos = base + QPointF(k * period, 0);
+            if (pos.x() + labelW < 0 || pos.x() - radius > width()) continue;
+
+            p.setPen(QPen(Qt::white, selected ? 2.0 : 1.0));
+            p.setBrush(fill);
+            p.drawEllipse(pos, radius, radius);
+
+            p.setPen(QColor(0, 0, 0, 140));
+            p.drawText(pos + QPointF(radius + 5, 4) + QPointF(1, 1), inst.getName());
+            p.setPen(textColor);
+            p.drawText(pos + QPointF(radius + 5, 4), inst.getName());
+        }
+    };
+
+    // Selected and hovered last so they sit on top.
+    auto isSel = [&](const Instrument& i) { return !_selectedId.isEmpty() && i.getId() == _selectedId; };
+    auto isHov = [&](const Instrument& i) { return !_hoveredId.isEmpty() && i.getId() == _hoveredId; };
+    for (const auto& inst : _instruments) {
+        if (inst->isSpaceBased() || isSel(*inst) || isHov(*inst)) continue;
+        drawOne(*inst, false, false);
+    }
     for (const auto& inst : _instruments) {
         if (inst->isSpaceBased()) continue;
-
-        QPointF pos = geoToWidget(inst->getLatitude(), inst->getLongitude());
-        bool selected = (inst->getId() == _selectedId);
-        bool hovered  = (inst->getId() == _hoveredId);
-
-        double radius = selected ? 6.0 : (hovered ? 5.0 : 3.5);
-        QColor fill   = selected ? QColor(255, 200, 50)
-                      : hovered  ? QColor(255, 160, 40)
-                                 : QColor(220, 220, 230);
-
-        p.setPen(QPen(Qt::white, selected ? 2.0 : 1.0));
-        p.setBrush(fill);
-        p.drawEllipse(pos, radius, radius);
-
-        QColor textColor = selected ? QColor(255, 220, 80)
-                                    : QColor(200, 200, 210);
-        p.setPen(QColor(0, 0, 0, 140));
-        p.drawText(pos + QPointF(radius + 5, 4) + QPointF(1, 1), inst->getName());
-        p.setPen(textColor);
-        p.drawText(pos + QPointF(radius + 5, 4), inst->getName());
+        const bool sel = isSel(*inst);
+        const bool hov = isHov(*inst);
+        if (sel || hov) drawOne(*inst, sel, hov);
     }
 }
 
@@ -177,12 +315,7 @@ void WorldMapWidget::paintEvent(QPaintEvent*)
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
 
-    p.fillRect(rect(), QColor(18, 18, 24));
-
-    QRectF mr = mapRect();
-    p.setPen(Qt::NoPen);
-    p.setBrush(QColor(22, 38, 56));
-    p.drawRoundedRect(mr, 4, 4);
+    p.fillRect(rect(), QColor(22, 38, 56));
 
     drawCoastlines(p);
     drawGrid(p);
@@ -190,51 +323,101 @@ void WorldMapWidget::paintEvent(QPaintEvent*)
 
     p.setPen(QPen(QColor(60, 60, 70), 1.0));
     p.setBrush(Qt::NoBrush);
-    p.drawRoundedRect(mr, 4, 4);
+    p.drawRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5));
+}
+
+void WorldMapWidget::resizeEvent(QResizeEvent* e)
+{
+    QWidget::resizeEvent(e);
+    clampView();
 }
 
 void WorldMapWidget::mousePressEvent(QMouseEvent* e)
 {
-    const double hitRadius = 12.0;
-    double bestDist = hitRadius;
-    QString bestId;
-
-    for (const auto& inst : _instruments) {
-        if (inst->isSpaceBased()) continue;
-        double d = QLineF(e->position(),
-                          geoToWidget(inst->getLatitude(), inst->getLongitude()))
-                       .length();
-        if (d < bestDist) {
-            bestDist = d;
-            bestId = inst->getId();
-        }
+    if (e->button() != Qt::LeftButton) {
+        QWidget::mousePressEvent(e);
+        return;
     }
+    _dragging  = true;
+    _dragMoved = false;
+    _dragLast  = e->position();
+    _pressPos  = e->position();
+}
 
-    if (!bestId.isEmpty())
-        emit instrumentClicked(bestId);
+void WorldMapWidget::mouseReleaseEvent(QMouseEvent* e)
+{
+    if (e->button() != Qt::LeftButton || !_dragging) {
+        QWidget::mouseReleaseEvent(e);
+        return;
+    }
+    _dragging = false;
+    if (!_dragMoved) {
+        const QString id = instrumentAt(e->position());
+        if (!id.isEmpty())
+            emit instrumentClicked(id);
+    }
+    setCursor(instrumentAt(e->position()).isEmpty() ? Qt::OpenHandCursor
+                                                    : Qt::PointingHandCursor);
+}
+
+void WorldMapWidget::mouseDoubleClickEvent(QMouseEvent* e)
+{
+    if (e->button() == Qt::LeftButton && instrumentAt(e->position()).isEmpty())
+        resetView();
+}
+
+void WorldMapWidget::wheelEvent(QWheelEvent* e)
+{
+    // Touchpads report pixels; mouse wheels report 1/8 degree steps (120 per notch).
+    QPointF d = e->pixelDelta().isNull() ? QPointF(e->angleDelta()) / 2.0
+                                         : QPointF(e->pixelDelta());
+    if (e->inverted())
+        d = -d;
+
+    // Shift+wheel pans sideways (some platforms already turn it into a horizontal
+    // delta), as does a horizontal wheel or swipe. A plain vertical wheel zooms.
+    const int vSteps = e->angleDelta().y();
+    if ((e->modifiers() & Qt::ShiftModifier) || vSteps == 0) {
+        panBy(d.x() + d.y(), 0);
+    } else {
+        zoomAt(e->position(), std::pow(1.0015, vSteps));
+    }
+    e->accept();
+}
+
+void WorldMapWidget::leaveEvent(QEvent* e)
+{
+    QWidget::leaveEvent(e);
+    if (!_hoveredId.isEmpty()) {
+        _hoveredId.clear();
+        update();
+    }
 }
 
 void WorldMapWidget::mouseMoveEvent(QMouseEvent* e)
 {
-    const double hitRadius = 12.0;
-    double bestDist = hitRadius;
-    QString bestId;
-
-    for (const auto& inst : _instruments) {
-        if (inst->isSpaceBased()) continue;
-        double d = QLineF(e->position(),
-                          geoToWidget(inst->getLatitude(), inst->getLongitude()))
-                       .length();
-        if (d < bestDist) {
-            bestDist = d;
-            bestId = inst->getId();
+    if (_dragging) {
+        if (!_dragMoved
+            && (e->position() - _pressPos).manhattanLength() >= QApplication::startDragDistance()) {
+            _dragMoved = true;
+            setCursor(Qt::ClosedHandCursor);
+            QToolTip::hideText();
+        }
+        if (_dragMoved) {
+            const QPointF delta = e->position() - _dragLast;
+            _dragLast = e->position();
+            panBy(delta.x(), delta.y());
+            return;
         }
     }
 
+    const QString bestId = instrumentAt(e->position());
     if (bestId != _hoveredId) {
         _hoveredId = bestId;
         update();
     }
+    if (!_dragging)
+        setCursor(bestId.isEmpty() ? Qt::OpenHandCursor : Qt::PointingHandCursor);
 
     if (!bestId.isEmpty()) {
         auto it = std::find_if(_instruments.begin(), _instruments.end(),
