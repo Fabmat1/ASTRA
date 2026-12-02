@@ -96,7 +96,9 @@ public:
                    "s = db.star(star_id)\n"
                    "for sp in s.spectra(): wl, flux, err = sp.wavelength, sp.flux, sp.error\n"
                    "rv = s.rv_curve()              # DataFrame: mjd, bjd, rv, rv_err, ...\n"
-                   "lcs = s.lightcurves()          # {source: DataFrame}\n\n"
+                   "lcs = s.lightcurves()          # {source: DataFrame}\n"
+                   "ea = s.astrometry()            # Gaia DR4 epoch astrometry, one row per transit\n"
+                   "orbits = s.astrometry_fits()   # astrometric orbit solutions (dicts)\n\n"
                    "live = astra.connect()         # the running ASTRA (writes, UI control)\n"
                    "live.call(\"set_star_fields\", star_ids=[star_id], fields={\"spec_class\": \"sdB\"})\n"
                    "```\n\n"
@@ -143,6 +145,7 @@ void registerCoreTools(AiRuntime& rt)
     registerJobTools(rt);
     registerPythonTools(rt);
     registerEvolutionTools(rt);
+    registerAstrometryTools(rt);
 }
 
 } // namespace astra::ai

@@ -399,6 +399,12 @@ set(ASTRA_CORE_SOURCES
     src/db/SpectrumRepository.cpp
     src/db/StarRepository.cpp
     src/db/TrackFitRepository.cpp
+    src/db/AstrometryRepository.cpp
+    src/astrometry/EpochAstrometry.cpp
+    src/astrometry/AstrometricModel.cpp
+    src/astrometry/AstrometryMCMC.cpp
+    src/astrometry/AstrometryFit.cpp
+    src/astrometry/AstrometryService.cpp
 
     # fitting
     src/fitting/ElementAbundances.cpp
@@ -584,6 +590,12 @@ set(ASTRA_CORE_HEADERS
     src/db/SqlValue.h
     src/db/StarRepository.h
     src/db/TrackFitRepository.h
+    src/db/AstrometryRepository.h
+    src/astrometry/EpochAstrometry.h
+    src/astrometry/AstrometricModel.h
+    src/astrometry/AstrometryMCMC.h
+    src/astrometry/AstrometryFit.h
+    src/astrometry/AstrometryService.h
 
     # fitting
     src/fitting/ElementAbundances.h
@@ -777,6 +789,7 @@ set(ASTRA_UI_SOURCES
     # evolution/ui
     src/evolution/ui/TrackBulkDialog.cpp
     src/evolution/ui/TrackFitDialog.cpp
+    src/astrometry/ui/AstrometryDialog.cpp
     src/evolution/ui/TrackFolderWidget.cpp
     src/evolution/ui/TrackPlots.cpp
     src/evolution/ui/TrackRunSetupWidget.cpp
@@ -927,6 +940,7 @@ set(ASTRA_UI_HEADERS
     # evolution/ui
     src/evolution/ui/TrackBulkDialog.h
     src/evolution/ui/TrackFitDialog.h
+    src/astrometry/ui/AstrometryDialog.h
     src/evolution/ui/TrackFolderWidget.h
     src/evolution/ui/TrackPlots.h
     src/evolution/ui/TrackRunSetupWidget.h
@@ -1033,6 +1047,7 @@ if(ASTRA_WITH_AI)
         src/ai/Tool.cpp
         src/ai/ToolRegistry.cpp
         src/ai/tools/EvolutionTools.cpp
+        src/ai/tools/AstrometryTools.cpp
         src/ai/tools/ExportTools.cpp
         src/ai/tools/JobTools.cpp
         src/ai/tools/PhotometryTools.cpp
@@ -1743,7 +1758,8 @@ if(BUILD_TESTING)
             tests/unit/ai/mcp_protocol.cpp
             tests/unit/ai/permission_gate.cpp
             tests/unit/ai/star_fields.cpp
-            tests/unit/ai/evolution_tools.cpp)
+            tests/unit/ai/evolution_tools.cpp
+            tests/unit/ai/astrometry_tools.cpp)
     endif()
     set(ASTRA_SYNC_UNIT_TESTS "")
     if(ASTRA_WITH_SYNC)
@@ -1816,6 +1832,8 @@ if(BUILD_TESTING)
             tests/unit/db/stable_ids.cpp
             tests/unit/db/instrument_resolve.cpp
             tests/unit/db/track_fits.cpp
+            tests/unit/db/astrometry.cpp
+            tests/unit/astrometry/astrometric_model.cpp
             tests/unit/remote/batch_settings.cpp
             tests/unit/remote/slurm_limits.cpp
             tests/unit/remote/batch_service.cpp

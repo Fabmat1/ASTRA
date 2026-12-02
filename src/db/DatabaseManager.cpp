@@ -10,6 +10,7 @@
 #include "db/MassFitRepository.h"
 #include "db/SqlValue.h"
 #include "db/TrackFitRepository.h"
+#include "db/AstrometryRepository.h"
 #include "evolution/TrackFit.h"
 
 #include "fitting/ElementAbundances.h"
@@ -80,6 +81,7 @@ DatabaseManager::DatabaseManager(Closed, QObject *parent)
     , _remoteFit(std::make_unique<RemoteFitRepository>(*_db))
     , _remoteBatch(std::make_unique<RemoteBatchRepository>(*_db))
     , _trackFits(std::make_unique<TrackFitRepository>(*_db))
+    , _astrometry(std::make_unique<AstrometryRepository>(*_db))
 {
 }
 
@@ -993,6 +995,8 @@ bool DatabaseManager::createTables()
         createRemoteBatchItemsTable,
         TrackFitRepository::createTableSql(),
     };
+    // Gaia DR4 epoch astrometry and astrometric orbit fits (own block, new tables only).
+    queries << AstrometryRepository::createTableSql();
 
     for (const QString& query : queries) {
         if (!_db->executeQuery(query)) {
@@ -1535,6 +1539,7 @@ bool DatabaseManager::createIndexes()
         "CREATE INDEX IF NOT EXISTS idx_mass_fit_attempts_run ON mass_fit_attempts(run_id, star_id)",
         "CREATE INDEX IF NOT EXISTS idx_track_fits_star ON track_fits(star_id)",
     };
+    indexQueries << AstrometryRepository::indexSql();
 
     for (const QString& query : indexQueries) {
         if (!_db->executeQuery(query)) {
@@ -2759,3 +2764,6 @@ RemoteBatchRepository& DatabaseManager::remoteBatches()
 
 TrackFitRepository& DatabaseManager::trackFits()
 { return *_trackFits; }
+
+AstrometryRepository& DatabaseManager::astrometry()
+{ return *_astrometry; }

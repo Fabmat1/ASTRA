@@ -345,6 +345,8 @@ const QList<CopyTable>& copyTables()
         {"rv_periodograms",    "rv_periodogram",    "curve_id",      "rv_curve",
          {{"star_id", "star"}}},
         {"track_fits",         "track_fit",         "star_id",       "star",       {}},
+        {"astrometry_epochs",  "astrometry",        "star_id",       "star",       {}},
+        {"astrometry_fits",    "astrometry_fit",    "star_id",       "star",       {}},
     };
     return t;
 }
@@ -1061,6 +1063,8 @@ bool StarRepository::deleteStar(const QString& projectId, const QString& starId)
     ok &= exec("mass_fit_run_stars", "star_id = :star_id", ":star_id", starId);
     ok &= exec("remote_fit_runs", "star_id = :star_id", ":star_id", starId);
     ok &= exec("track_fits", "star_id = :star_id", ":star_id", starId);
+    ok &= exec("astrometry_epochs", "star_id = :star_id", ":star_id", starId);
+    ok &= exec("astrometry_fits", "star_id = :star_id", ":star_id", starId);
 
     // ── The star itself ─────────────────────────────────────────────────────
     QSqlQuery query(db);

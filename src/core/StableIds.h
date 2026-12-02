@@ -55,6 +55,12 @@ inline QString photometricPointIdFor(const QString& photometryId, const QString&
                           photometryId + QLatin1Char('|') + contentKey);
 }
 
+/// The Gaia epoch astrometry row of a star.
+inline QString astrometryIdFor(const QString& starId)
+{
+    return detail::derive(QStringLiteral("astrometry"), starId);
+}
+
 /// The RV point a curve holds for one spectrum and component.
 inline QString rvPointIdFor(const QString& curveId, const QString& spectrumId, int component)
 {

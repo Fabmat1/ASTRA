@@ -71,5 +71,6 @@ void registerExportTools(AiRuntime& rt);
 void registerJobTools(AiRuntime& rt);
 void registerPythonTools(AiRuntime& rt);
 void registerEvolutionTools(AiRuntime& rt);
+void registerAstrometryTools(AiRuntime& rt);
 
 } // namespace astra::ai

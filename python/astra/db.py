@@ -21,6 +21,8 @@ column is also readable as an attribute, e.g. ``fit.teff``)::
           .sed_models() -> [SEDModel]
           .photometry() / .photometric_points()   tables
           .periodograms() -> [Periodogram]   .frequency .power .period
+          .astrometry()   Gaia DR4 epoch astrometry (one row per transit)
+          .astrometry_fits() -> [dict]   astrometric orbit solutions
 
 "table" means a pandas DataFrame when pandas is installed, else a list of
 dicts (row tables) or a dict of numpy arrays (array tables, e.g. RV curves
@@ -99,6 +101,10 @@ class Database:
 
     def _arrays(self, arrays):
         return _table.cols(arrays, self.pandas)
+
+    def _has_table(self, name):
+        return self.conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                                 (name,)).fetchone() is not None
 
     def sql(self, query, params=()):
         """Run a read-only SQL query; returns a table. Example:
@@ -355,6 +361,61 @@ class Star(_Record):
             if s.id == spectrum_id:
                 return s
         raise LookupError(f"Star {self.name} has no spectrum {spectrum_id}")
+
+    # ── Gaia epoch astrometry ────────────────────────────────────────────
+
+    def astrometry(self, active_only=False):
+        """Gaia DR4 epoch astrometry as an array table, one row per transit
+        (the weighted mean of the CCDs AGIS used), sorted by time.
+
+        Columns: transit_id, jd_tcb (barycentric TCB, full JD), w (along-scan
+        abscissa [mas] in the tangent plane at ra0/dec0), w_error [mas],
+        scan_angle [deg] (dw/dalpha* = sin, dw/ddelta = cos), parallax_factor,
+        colour_factor [mas um], n_ccd, ccd_scatter [mas], active. The source
+        metadata (source_id, ra0, dec0, excess_noise, ...) is in ``.attrs`` of
+        the DataFrame, or under the key "meta" of the plain dict. None when the
+        star has no epoch astrometry.
+        """
+        row = self.db.conn.execute(
+            "SELECT data_json FROM astrometry_epochs WHERE star_id = ? ORDER BY fetched_at DESC LIMIT 1",
+            (self.fields["id"],)).fetchone() if self.db._has_table("astrometry_epochs") else None
+        if row is None:
+            return None
+        d = json.loads(row[0] or "{}")
+        cols = ("jd_tcb", "w", "w_error", "scan_angle", "parallax_factor", "colour_factor", "n_ccd", "ccd_scatter")
+        data = {"transit_id": np.array([int(x) for x in d.get("transit_id", [])], dtype=np.int64)}
+        for c in cols:
+            data[c] = np.array([np.nan if v is None else v for v in d.get(c, [])], dtype=float)
+        data["active"] = np.array(d.get("active", [True] * len(data["transit_id"])), dtype=bool)
+        if active_only:
+            data = {k: v[data["active"]] for k, v in data.items()}
+        meta = {k: v for k, v in d.items() if not isinstance(v, list)}
+        table = self.db._arrays(data)
+        try:
+            table.attrs.update(meta)
+        except AttributeError:
+            table = dict(table)
+            table["meta"] = meta
+        return table
+
+    def astrometry_fits(self):
+        """Astrometric orbit solutions, adopted first, then newest run by rank.
+        Each is a dict of the astrometry_fits row (period [d], ecc, t_peri [BJD
+        TCB], a0 [mas], inc/omega/big_omega [deg], ti_a/b/f/g [mas], parallax
+        [mas], pmra/pmdec [mas/yr], jitter [mas], mass_function [Msun], each
+        with _error_up/_error_down; probability, delta_bic, ...) with
+        "results" holding the parsed results_json (best parameters, posterior
+        draws, periodogram)."""
+        if not self.db._has_table("astrometry_fits"):
+            return []
+        out = []
+        for r in self.db._rows("SELECT * FROM astrometry_fits WHERE star_id = ? "
+                               "ORDER BY is_best_fit DESC, created_at DESC, rank", (self.fields["id"],)):
+            r = dict(r)
+            r["results"] = json.loads(r.pop("results_json") or "{}")
+            r["config"] = json.loads(r.pop("config_json") or "{}")
+            out.append(r)
+        return out
 
     # ── radial velocities ────────────────────────────────────────────────
 

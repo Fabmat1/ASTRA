@@ -17,6 +17,8 @@
 class Project;
 class Star;
 
+namespace astra::astrometry { struct AstrometryFitRecord; }
+
 namespace astra::ai::tools {
 
 /// The project named by args["project"] (id or name), or the open one.
@@ -42,5 +44,8 @@ QJsonArray toJsonArray(const std::vector<double>& v, const std::vector<size_t>& 
 
 /// NaN-safe number for JSON (NaN and inf become null).
 QJsonValue num(double v);
+
+/// An astrometric orbit solution for tool results (AstrometryTools.cpp).
+QJsonObject astrometryFitJson(const astra::astrometry::AstrometryFitRecord& f);
 
 } // namespace astra::ai::tools

@@ -191,7 +191,7 @@ void registerWindowTools(AiRuntime& rt, GuiAiHost* host)
             "Opens one of the tools of a star's detail window, as its sidebar button does: "
             "spectra (spectral fitting), rv (RV inspector and orbit fits), sed (SED fitting), "
             "lightcurves (light curves, periodograms, LC fitting), cmd (colour-magnitude "
-            "diagram), orbit (Galactic orbit), tracks (evolutionary tracks), observability, simbad (opens SIMBAD in the browser), share. "
+            "diagram), orbit (Galactic orbit), tracks (evolutionary tracks), astrometry (Gaia epoch astrometry and astrometric orbits), observability, simbad (opens SIMBAD in the browser), share. "
             "Returns the windows that opened.");
         t.inputSchema = Schema()
             .str(QStringLiteral("star_id"), QStringLiteral("Star id"), true)

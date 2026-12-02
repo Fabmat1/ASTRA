@@ -22,6 +22,7 @@
 #include "catalog/ui/CMDDialog.h"
 #include "kinematics/ui/GalacticOrbitDialog.h"
 #include "evolution/ui/TrackFitDialog.h"
+#include "astrometry/ui/AstrometryDialog.h"
 #include "lightcurve/ui/LightcurveFetchDialog.h"
 #include "observing/ui/ObservabilityDialog.h"
 #include "rv/ui/RVInspectorDialog.h"
@@ -119,6 +120,7 @@ bool StarDetailView::openTool(const QString& tool)
     else if (tool == QLatin1String("cmd"))           onShowCMD();
     else if (tool == QLatin1String("orbit"))         onCalculateOrbit();
     else if (tool == QLatin1String("tracks"))        onFitEvolutionaryTracks();
+    else if (tool == QLatin1String("astrometry"))    onAstrometricOrbit();
     else if (tool == QLatin1String("observability")) onShowObservability();
     else if (tool == QLatin1String("simbad"))        onShowInSimbad();
     else if (tool == QLatin1String("share"))         onShareStar();
@@ -130,7 +132,7 @@ QStringList StarDetailView::toolNames()
 {
     return {QStringLiteral("spectra"), QStringLiteral("rv"), QStringLiteral("sed"),
             QStringLiteral("lightcurves"), QStringLiteral("cmd"), QStringLiteral("orbit"),
-            QStringLiteral("tracks"),
+            QStringLiteral("tracks"), QStringLiteral("astrometry"),
             QStringLiteral("observability"), QStringLiteral("simbad"), QStringLiteral("share")};
 }
 
@@ -386,6 +388,10 @@ QWidget* StarDetailView::createButtonSidebar()
 
     _evolTracksButton = makeButton("Evol. Tracks", "Fit evolutionary tracks: mass and age");
     connect(_evolTracksButton, &QPushButton::clicked, this, &StarDetailView::onFitEvolutionaryTracks);
+
+    _astrometryButton = makeButton("Astrometric Orbit",
+                                   "Gaia DR4 epoch astrometry: along-scan measurements and orbit search (MCMC)");
+    connect(_astrometryButton, &QPushButton::clicked, this, &StarDetailView::onAstrometricOrbit);
 
     layout->addSpacing(8);
 
@@ -727,6 +733,16 @@ void StarDetailView::onFitEvolutionaryTracks()
     auto* dialog = new astra::evolution::ui::TrackFitDialog(_star, _dbm, _projectId, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     connect(dialog, &astra::evolution::ui::TrackFitDialog::trackFitsChanged, this, [this]() {
+        for (auto* p : _panels) if (p) p->refresh();
+    });
+    dialog->show();
+}
+
+void StarDetailView::onAstrometricOrbit()
+{
+    auto* dialog = new astra::astrometry::ui::AstrometryDialog(_star, _dbm, _projectId, this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    connect(dialog, &astra::astrometry::ui::AstrometryDialog::astrometryChanged, this, [this]() {
         for (auto* p : _panels) if (p) p->refresh();
     });
     dialog->show();

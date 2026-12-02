@@ -37,7 +37,7 @@ const QStringList kChildTables = {
     "rv_curves", "rv_points", "rv_fits", "rv_periodograms", "periodograms",
     "periodogram_store",
     "mass_fit_attempts", "mass_fit_run_stars", "remote_fit_runs",
-    "track_fits",
+    "track_fits", "astrometry_epochs", "astrometry_fits",
 };
 
 int rowCount(const QString& table)
@@ -116,6 +116,10 @@ TEST_CASE("deleteStar removes every row that referenced the star")
 
     // Evolutionary-track fits.
     REQUIRE(run("INSERT INTO track_fits (id, star_id, family) VALUES ('TF1', 'S1', 'han')"));
+
+    // Gaia epoch astrometry and astrometric orbit fits.
+    REQUIRE(run("INSERT INTO astrometry_epochs (id, star_id) VALUES ('AE1', 'S1')"));
+    REQUIRE(run("INSERT INTO astrometry_fits (id, star_id) VALUES ('AF1', 'S1')"));
 
     for (const QString& table : kChildTables)
         REQUIRE_MESSAGE(rowCount(table) == 1, "setup failed for " << table.toStdString());

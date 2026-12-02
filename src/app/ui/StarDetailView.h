@@ -57,6 +57,7 @@ private slots:
     void onFetchLightcurves();
     void onCalculateOrbit();
     void onFitEvolutionaryTracks();
+    void onAstrometricOrbit();
     void onShowCMD();
     void onViewFitSpectra();
     void onViewAdjustRV();
@@ -137,6 +138,7 @@ private:
     QPushButton* _observabilityButton = nullptr;
     QPushButton* _calcOrbitButton     = nullptr;
     QPushButton* _evolTracksButton    = nullptr;
+    QPushButton* _astrometryButton    = nullptr;
     QPushButton *_shareButton          = nullptr;
 
     bool _themeRefreshPending = false;

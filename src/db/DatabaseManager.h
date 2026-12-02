@@ -29,6 +29,7 @@ class PeriodogramRepository;
 class MassFitRepository;
 class RemoteFitRepository;
 class TrackFitRepository;
+class AstrometryRepository;
 
 class Project;
 class Star;
@@ -252,6 +253,9 @@ public:
     // Evolutionary-track fits; see TrackFitRepository.
     TrackFitRepository& trackFits();
 
+    // Gaia epoch astrometry and astrometric orbit fits; see AstrometryRepository.
+    AstrometryRepository& astrometry();
+
     bool saveMassFitAttempt(const MassFitAttemptRow& row);
     std::vector<MassFitAttemptRow> loadMassFitAttempts(
         const QString& runId, const QString& starId = {});
@@ -284,6 +288,7 @@ public:
     std::unique_ptr<RemoteFitRepository> _remoteFit;
     std::unique_ptr<RemoteBatchRepository> _remoteBatch;
     std::unique_ptr<TrackFitRepository> _trackFits;
+    std::unique_ptr<AstrometryRepository> _astrometry;
 };
 
 #endif // DATABASEMANAGER_H

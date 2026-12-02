@@ -42,6 +42,8 @@
 #include "fitting/FitTypesJson.h"
 #include "fitting/UserFitDefaults.h"
 #include "evolution/StarTracks.h"
+#include "astrometry/AstrometryFit.h"
+#include "db/AstrometryRepository.h"
 #include "lightcurve/LightcurveFetchService.h"
 #include "massfit/MassFitPlan.h"
 #include "massfit/MassFitService.h"
@@ -631,7 +633,7 @@ QJsonObject rvFitJson(const RVFit& f)
 
 // ── The registry ─────────────────────────────────────────────────────────────
 
-enum class Kind { SpectraFetch, LightcurveFetch, MassFit, SpectralFit, RvMcmc, TrackFit };
+enum class Kind { SpectraFetch, LightcurveFetch, MassFit, SpectralFit, RvMcmc, TrackFit, AstrometryMcmc };
 
 QString kindName(Kind k)
 {
@@ -642,6 +644,7 @@ QString kindName(Kind k)
     case Kind::SpectralFit:     return QStringLiteral("spectral_fit");
     case Kind::RvMcmc:          return QStringLiteral("rv_mcmc");
     case Kind::TrackFit:        return QStringLiteral("track_fit");
+    case Kind::AstrometryMcmc:  return QStringLiteral("astrometry_mcmc");
     }
     return {};
 }
@@ -661,6 +664,7 @@ struct LocalShared {
     fit::SpectralFitResult                fitResult;
     std::shared_ptr<RVMCMC::Result>       mcmcResult;
     std::shared_ptr<evolution::TrackRunOutcome> trackOutcome;
+    std::shared_ptr<astrometry::McmcResult> astroResult;
     QString                               workerError;
 
     void append(const QString& line)
@@ -727,6 +731,12 @@ struct Job {
     std::vector<evolution::TrackSkip> trackPlanSkips;
     bool trackAdopt = true;
 
+    // Astrometric orbit search.
+    astrometry::ModelData astroData;
+    astrometry::McmcConfig astroCfg;
+    std::shared_ptr<astrometry::McmcProgress> astroProgress;
+    QString astroAdopt = QStringLiteral("if_significant");
+
     void note(const QString& line)
     {
         notes.append(QStringLiteral("[%1] %2")
@@ -759,6 +769,7 @@ public:
             if (!j->local) continue;
             j->local->cancel = true;
             if (j->mcmcProgress) j->mcmcProgress->requestCancel();
+            if (j->astroProgress) j->astroProgress->cancel = true;
         }
         for (auto& j : _jobs)
             if (j->thread && j->thread->isRunning()) j->thread->wait(QDeadlineTimer(5000));
@@ -819,6 +830,7 @@ public:
     void startFit(Job& j);
     void startMcmc(Job& j);
     void startTrack(Job& j);
+    void startAstrometry(Job& j);
     void onLocalDone(const QString& jobId);
     /// A track run with nothing to fit: report the skips at once.
     void finishTrackNow(Job& j) { finishTrack(j); j.finished = QDateTime::currentDateTime(); }
@@ -839,6 +851,7 @@ private:
     void finishFit(Job& j);
     void finishMcmc(Job& j);
     void finishTrack(Job& j);
+    void finishAstrometry(Job& j);
 
     AiHost* _host;
     std::shared_ptr<Anchor> _anchor;
@@ -1122,7 +1135,8 @@ QJsonObject JobRegistry::view(Job& j, bool detail, int tail)
     }
     case Kind::SpectralFit:
     case Kind::RvMcmc:
-    case Kind::TrackFit: {
+    case Kind::TrackFit:
+    case Kind::AstrometryMcmc: {
         state = j.state;
         {
             QMutexLocker lock(&j.local->mtx);
@@ -1139,6 +1153,15 @@ QJsonObject JobRegistry::view(Job& j, bool detail, int tail)
             progress.insert(QStringLiteral("samples_stored"), double(j.mcmcProgress->samples.load()));
             if (state == QLatin1String("running"))
                 phase = done < double(j.mcmcCfg.n_burn_in) ? QStringLiteral("burn-in") : QStringLiteral("sampling");
+        }
+        if (j.kind == Kind::AstrometryMcmc && j.astroProgress) {
+            static const char* stages[] = {"starting", "circular-orbit period search", "mapping the posterior",
+                                           "MCMC per solution", "summarising"};
+            const int st = std::clamp(j.astroProgress->stage.load(), 0, 4);
+            progress = progressJson(double(j.astroProgress->done.load()),
+                                    double(std::max<long long>(1, j.astroProgress->total.load())));
+            if (state == QLatin1String("running"))
+                phase = QStringLiteral("%1 (stage %2 of 4)").arg(QLatin1String(stages[st])).arg(st);
         }
         if (state == QLatin1String("queued"))
             phase = QStringLiteral("waiting for the previous local job of this kind to finish");
@@ -1222,12 +1245,14 @@ void JobRegistry::cancel(Job& j, const QJsonObject& args, QString* message)
     }
     case Kind::SpectralFit:
     case Kind::RvMcmc:
-    case Kind::TrackFit: {
+    case Kind::TrackFit:
+    case Kind::AstrometryMcmc: {
         if (!isActiveState(j.state))
             throw ToolError(QStringLiteral("Job %1 is already %2.").arg(j.id, j.state));
         j.keepPartial = args.value(QStringLiteral("keep_partial")).toBool(false);
         j.local->cancel = true;
         if (j.mcmcProgress) j.mcmcProgress->requestCancel();
+        if (j.astroProgress) j.astroProgress->cancel = true;
         if (j.state == QLatin1String("queued")) {
             j.state = QStringLiteral("cancelled");
             j.error = QStringLiteral("Cancelled before it started.");
@@ -1253,12 +1278,13 @@ void JobRegistry::pumpLocal()
 {
     // One local fit and one MCMC at a time: each already uses every core it
     // is given. Fits on another machine do not wait.
-    bool fitBusy = false, mcmcBusy = false, trackBusy = false;
+    bool fitBusy = false, mcmcBusy = false, trackBusy = false, astroBusy = false;
     for (const auto& j : _jobs) {
         if (j->state != QLatin1String("running")) continue;
         if (j->kind == Kind::SpectralFit && !j->remote) fitBusy = true;
         if (j->kind == Kind::RvMcmc) mcmcBusy = true;
         if (j->kind == Kind::TrackFit) trackBusy = true;
+        if (j->kind == Kind::AstrometryMcmc) astroBusy = true;
     }
     for (const auto& j : _jobs) {
         if (j->state != QLatin1String("queued") || !j->local) continue;
@@ -1275,6 +1301,10 @@ void JobRegistry::pumpLocal()
             if (trackBusy) continue;
             trackBusy = true;
             startTrack(*j);
+        } else if (j->kind == Kind::AstrometryMcmc) {
+            if (astroBusy) continue;
+            astroBusy = true;
+            startAstrometry(*j);
         }
     }
 }
@@ -1478,6 +1508,87 @@ void JobRegistry::finishTrack(Job& j)
     j.error.clear();
 }
 
+void JobRegistry::startAstrometry(Job& j)
+{
+    j.state = QStringLiteral("running");
+    j.local->append(QStringLiteral("Searching %1 transits for astrometric orbits (P %2-%3 d)")
+                        .arg(j.astroData.size()).arg(j.astroCfg.periodMin).arg(j.astroCfg.periodMax));
+    std::weak_ptr<Anchor> anchor = _anchor;
+    auto shared = j.local;
+    auto progress = j.astroProgress;
+    const astrometry::ModelData data = j.astroData;
+    const astrometry::McmcConfig cfg = j.astroCfg;
+    const QString jobId = j.id;
+    QThread* th = QThread::create([anchor, shared, progress, data, cfg, jobId] {
+        try {
+            shared->astroResult = std::make_shared<astrometry::McmcResult>(
+                astrometry::runAstrometryMcmc(data, cfg, progress.get()));
+        } catch (const std::exception& e) {
+            shared->workerError = QString::fromUtf8(e.what());
+        } catch (...) {
+            shared->workerError = QStringLiteral("Unknown exception in the astrometric orbit search.");
+        }
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [anchor, jobId] {
+            if (auto a = anchor.lock()) a->reg->onLocalDone(jobId);
+        }, Qt::QueuedConnection);
+    });
+    connect(th, &QThread::finished, th, &QObject::deleteLater);
+    j.thread = th;
+    th->start();
+}
+
+void JobRegistry::finishAstrometry(Job& j)
+{
+    LocalShared& L = *j.local;
+    if (!L.workerError.isEmpty()) { j.state = QStringLiteral("failed"); j.error = L.workerError; return; }
+    if (!L.astroResult || L.astroResult->cancelled || L.cancel.load()) {
+        j.state = QStringLiteral("cancelled");
+        j.error = QStringLiteral("Cancelled; nothing was saved.");
+        return;
+    }
+    const astrometry::McmcResult& r = *L.astroResult;
+    if (!r.ok) { j.state = QStringLiteral("failed"); j.error = r.error; return; }
+    const QString starId = j.starIds.value(0);
+    QString pid;
+    if (!_host->star(starId, &pid)) {
+        j.state = QStringLiteral("failed");
+        j.error = QStringLiteral("The star was deleted while the search ran.");
+        return;
+    }
+    auto recs = astrometry::recordsFromResult(r, starId);
+    auto& repo = _host->db()->astrometry();
+    bool hadAdopted = false;
+    for (const auto& f : repo.fitsForStar(starId)) hadAdopted |= f.isBest;
+    if (!repo.saveFits(recs)) {
+        j.state = QStringLiteral("failed");
+        j.error = QStringLiteral("Saving the solutions failed.");
+        return;
+    }
+    QString adopted;
+    const bool significant = !recs.empty() && recs.front().deltaBic > 10.0;
+    if (!recs.empty() && (j.astroAdopt == QLatin1String("always")
+                          || (j.astroAdopt == QLatin1String("if_significant") && significant && !hadAdopted))) {
+        if (repo.setBest(starId, recs.front().id)) adopted = recs.front().id;
+    }
+    DataChangeBus::instance().postStarDataChanged(pid, starId, QStringLiteral("astrometry"));
+    QJsonArray sols;
+    for (auto& f : recs) {
+        f.isBest = f.id == adopted;
+        sols.append(tools::astrometryFitJson(f));
+    }
+    QJsonObject res;
+    res.insert(QStringLiteral("run_id"), recs.empty() ? QString() : recs.front().runId);
+    res.insert(QStringLiteral("n_transits"), r.nUsed);
+    res.insert(QStringLiteral("baseline_days"), num(r.baselineDays));
+    res.insert(QStringLiteral("single_star_chi2"), num(r.singleChi2));
+    res.insert(QStringLiteral("adopted_fit_id"), adopted.isEmpty() ? QJsonValue() : QJsonValue(adopted));
+    res.insert(QStringLiteral("solutions"), sols);
+    res.insert(QStringLiteral("n_likelihood_evaluations"), double(r.nEvaluations));
+    j.result = res;
+    j.state = QStringLiteral("finished");
+    j.error.clear();
+}
+
 void JobRegistry::onLocalDone(const QString& jobId)
 {
     Job* j = find(jobId);
@@ -1485,6 +1596,7 @@ void JobRegistry::onLocalDone(const QString& jobId)
         try {
             if (j->kind == Kind::SpectralFit) finishFit(*j);
             else if (j->kind == Kind::TrackFit) finishTrack(*j);
+            else if (j->kind == Kind::AstrometryMcmc) finishAstrometry(*j);
             else finishMcmc(*j);
         } catch (const std::exception& e) {
             j->state = QStringLiteral("failed");
@@ -1839,7 +1951,7 @@ void registerJobTools(AiRuntime& rt)
             "Every long-running job this ASTRA process knows: spectrum archive fetches, lightcurve "
             "fetches, mass-fit runs (whether an agent or the user in the window started them), and "
             "the spectral fits and RV MCMC runs agents started. Newest first. Each entry: job_id, "
-            "kind (spectra_fetch, lightcurve_fetch, mass_fit, spectral_fit, rv_mcmc, track_fit), state "
+            "kind (spectra_fetch, lightcurve_fetch, mass_fit, spectral_fit, rv_mcmc, track_fit, astrometry_mcmc), state "
             "(queued, running, stopping, paused, awaiting_selection, finished, failed, cancelled, "
             "interrupted), phase, progress {done, total, fraction}, started (ISO time), project, "
             "n_stars, summary. With \"project\", mass-fit runs stored by earlier sessions of that "
@@ -1849,7 +1961,8 @@ void registerJobTools(AiRuntime& rt)
             .boolean(QStringLiteral("active_only"), QStringLiteral("Only jobs that are not finished, failed or cancelled"))
             .enumStr(QStringLiteral("kind"), {QStringLiteral("spectra_fetch"), QStringLiteral("lightcurve_fetch"),
                                               QStringLiteral("mass_fit"), QStringLiteral("spectral_fit"),
-                                              QStringLiteral("rv_mcmc"), QStringLiteral("track_fit")},
+                                              QStringLiteral("rv_mcmc"), QStringLiteral("track_fit"),
+                                              QStringLiteral("astrometry_mcmc")},
                      QStringLiteral("Only jobs of this kind"))
             .str(QStringLiteral("project"), QStringLiteral(
                 "Only jobs of this project (id or name); also lists its stored mass-fit runs"));
@@ -3064,6 +3177,92 @@ void registerJobTools(AiRuntime& rt)
                                      .arg(job->state == QLatin1String("queued") ? QStringLiteral("queued behind another run")
                                                                                 : QStringLiteral("started"),
                                           job->id));
+            return ToolResult::json(out);
+        });
+        tools->add(std::move(t));
+    }
+
+    // ── run_astrometry_mcmc ─────────────────────────────────────────────────
+    {
+        ToolDef t;
+        t.name = QStringLiteral("run_astrometry_mcmc");
+        t.title = QStringLiteral("Search for an astrometric orbit");
+        t.group = QStringLiteral("jobs");
+        t.description = QStringLiteral(
+            "Searches a star's Gaia epoch astrometry (see fetch_astrometry) for Keplerian "
+            "photocentre orbits, as Star Detail > Astrometric Orbit. Position, parallax, proper "
+            "motion, pseudo-colour and the Thiele-Innes constants are marginalised exactly; a "
+            "circular-orbit periodogram and importance sampling map every period mode, then an "
+            "ensemble MCMC runs in each. Each mode becomes one solution with its probability, "
+            "delta_bic against a single star, and P, e, T_p, a0, i, omega, Omega, parallax, "
+            "proper motion, jitter and mass function with errors. Priors: log-uniform P, uniform "
+            "e < ecc_max, uniform phase, log-uniform jitter. adopt: if_significant (default: "
+            "adopt the most probable solution when delta_bic > 10 and the star has no adopted "
+            "one), always, never. Takes seconds (quick) to a minute (thorough). Returns a job_id "
+            "for get_job.");
+        t.inputSchema = Schema()
+            .str(QStringLiteral("star_id"), QStringLiteral("Star id"), true)
+            .num(QStringLiteral("period_min"), QStringLiteral("Shortest period [d], default 2"))
+            .num(QStringLiteral("period_max"), QStringLiteral("Longest period [d], default 4 x baseline (>= 2000)"))
+            .num(QStringLiteral("ecc_max"), QStringLiteral("Largest eccentricity, default 0.95"))
+            .boolean(QStringLiteral("fit_jitter"), QStringLiteral("Fit a per-transit jitter (default true)"))
+            .enumStr(QStringLiteral("effort"), {QStringLiteral("quick"), QStringLiteral("standard"),
+                                                 QStringLiteral("thorough")},
+                     QStringLiteral("Sampling effort, default standard"))
+            .integer(QStringLiteral("max_solutions"), QStringLiteral("Most period modes to keep, default 5"))
+            .enumStr(QStringLiteral("adopt"), {QStringLiteral("if_significant"), QStringLiteral("always"),
+                                                QStringLiteral("never")},
+                     QStringLiteral("Whether to adopt the most probable solution"))
+            .integer(QStringLiteral("seed"), QStringLiteral("Random seed"));
+        t.risk = Risk::Modify;
+        t.handler = ToolDef::sync([host, reg](const ToolCall& c) {
+            QString pid;
+            auto s = resolveStar(*host, c, &pid);
+            const auto ea = host->db()->astrometry().epochsForStar(s->getId());
+            if (!ea) throw ToolError(QStringLiteral("The star has no epoch astrometry; use fetch_astrometry first."));
+            astrometry::ModelData data = astrometry::ModelData::from(*ea);
+            if (data.size() < astrometry::kNumLin + 3)
+                throw ToolError(QStringLiteral("Only %1 active transits: too few for an orbit.").arg(data.size()));
+            astrometry::McmcConfig cfg;
+            cfg.periodMin = c.num(QStringLiteral("period_min"), cfg.periodMin);
+            cfg.periodMax = c.num(QStringLiteral("period_max"), 0.0);
+            cfg.eccMax = c.num(QStringLiteral("ecc_max"), cfg.eccMax);
+            cfg.fitJitter = c.flag(QStringLiteral("fit_jitter"), true);
+            cfg.maxSolutions = std::clamp(c.integer(QStringLiteral("max_solutions"), 5), 1, 20);
+            const QString effort = c.str(QStringLiteral("effort"), QStringLiteral("standard"));
+            if (effort == QLatin1String("quick")) {
+                cfg.nPriorSamples = 1 << 16; cfg.nWalkers = 32; cfg.nBurn = 800; cfg.nSteps = 800;
+            } else if (effort == QLatin1String("thorough")) {
+                cfg.nPriorSamples = 1 << 20; cfg.nWalkers = 64; cfg.nBurn = 3000; cfg.nSteps = 3000;
+            }
+            cfg.seed = static_cast<quint64>(c.integer(QStringLiteral("seed"),
+                                                      static_cast<int>(QDateTime::currentMSecsSinceEpoch() & 0x7fffffff)));
+            if (cfg.periodMax > 0 && cfg.periodMax <= cfg.periodMin)
+                throw ToolError(QStringLiteral("period_max must exceed period_min"));
+
+            auto j = std::make_unique<Job>();
+            j->id = QStringLiteral("astrometry-%1").arg(reg->nextSeq());
+            j->kind = Kind::AstrometryMcmc;
+            j->projectId = pid;
+            j->started = QDateTime::currentDateTime();
+            j->caller = c.caller().name;
+            j->local = std::make_shared<LocalShared>();
+            j->starIds << s->getId();
+            j->starSet.insert(s->getId());
+            j->astroData = std::move(data);
+            j->astroCfg = cfg;
+            j->astroProgress = std::make_shared<astrometry::McmcProgress>();
+            j->astroAdopt = c.str(QStringLiteral("adopt"), QStringLiteral("if_significant"));
+            j->title = QStringLiteral("Astrometric orbit search for %1").arg(starName(*s));
+            j->params = cfg.toJson();
+            Job* job = reg->add(std::move(j));
+            reg->pumpLocal();
+            QJsonObject out = reg->view(*job, false, 0);
+            out.insert(QStringLiteral("message"),
+                       QStringLiteral("Orbit search %1. Poll get_job(\"%2\").")
+                           .arg(job->state == QLatin1String("queued") ? QStringLiteral("queued behind another search")
+                                                                      : QStringLiteral("started"),
+                                job->id));
             return ToolResult::json(out);
         });
         tools->add(std::move(t));

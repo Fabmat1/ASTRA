@@ -45,6 +45,8 @@ const QList<TablePolicy>& syncedTables()
         {QStringLiteral("rv_fits"), {QStringLiteral("created_at")}, {}},
         {QStringLiteral("mass_fit_plans"), {}, {}},
         {QStringLiteral("track_fits"), {}, {}},
+        {QStringLiteral("astrometry_epochs"), {}, {}},
+        {QStringLiteral("astrometry_fits"), {}, {}},
     };
     return tables;
 }
@@ -72,6 +74,8 @@ Owner ownerOf(const QString& table)
         {QStringLiteral("rv_points"), {QStringLiteral("curve_id"), QStringLiteral("rv_curves")}},
         {QStringLiteral("rv_fits"), {QStringLiteral("curve_id"), QStringLiteral("rv_curves")}},
         {QStringLiteral("track_fits"), {QStringLiteral("star_id"), QStringLiteral("stars")}},
+        {QStringLiteral("astrometry_epochs"), {QStringLiteral("star_id"), QStringLiteral("stars")}},
+        {QStringLiteral("astrometry_fits"), {QStringLiteral("star_id"), QStringLiteral("stars")}},
     };
     return owners.value(table);
 }
@@ -84,6 +88,7 @@ QStringList bestFitGroup(const QString& table)
         {QStringLiteral("sed_models"), {QStringLiteral("photometry_id")}},
         {QStringLiteral("lc_fits"), {QStringLiteral("lightcurve_id"), QStringLiteral("filter")}},
         {QStringLiteral("track_fits"), {QStringLiteral("star_id")}},
+        {QStringLiteral("astrometry_fits"), {QStringLiteral("star_id")}},
     };
     return groups.value(table);
 }
