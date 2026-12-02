@@ -643,10 +643,10 @@ void SkyMapWidget::drawInfoPanels(QPainter& p)
     }
     if (_gaiaVisible && sky) {
         QString g;
-        if (_gaiaQuery->isRunning()) g = tr("Gaia DR3: loading...");
-        else if (!_gaiaError.isEmpty()) g = tr("Gaia DR3: %1").arg(_gaiaError);
-        else if (_gaiaTooWide) g = tr("Gaia DR3: zoom in to load sources");
-        else if (_gaiaTruncated) g = tr("Gaia DR3: brightest %1 sources only").arg(kGaiaMaxRows);
+        if (_gaiaQuery->isRunning()) g = tr("Gaia DR4: loading...");
+        else if (!_gaiaError.isEmpty()) g = tr("Gaia DR4: %1").arg(_gaiaError);
+        else if (_gaiaTooWide) g = tr("Gaia DR4: zoom in to load sources");
+        else if (_gaiaTruncated) g = tr("Gaia DR4: brightest %1 sources only").arg(kGaiaMaxRows);
         if (!g.isEmpty()) { lines << fm.elidedText(g, Qt::ElideRight, width() * 0.6); colors << kPanelDim; }
     }
 
@@ -665,7 +665,7 @@ void SkyMapWidget::drawInfoPanels(QPainter& p)
         const QString bright = std::isfinite(_targetGmag)
             ? tr("ΔG < %1").arg(kBrightNeighbourDeltaG, 0, 'f', 1)
             : QString();
-        const QString faint = std::isfinite(_targetGmag) ? tr("fainter") : tr("Gaia DR3");
+        const QString faint = std::isfinite(_targetGmag) ? tr("fainter") : tr("Gaia DR4");
         const double rowW = 18 + fm.horizontalAdvance(bright) + 14 + 18 + fm.horizontalAdvance(faint);
         QRectF lb(10, nextTop, rowW + 2 * pad, lh + 2 * pad);
         drawPanel(p, lb);
@@ -790,7 +790,7 @@ const GaiaFieldSource* SkyMapWidget::gaiaSourceAt(const QPointF& p) const
 QString SkyMapWidget::gaiaSourceText(const GaiaFieldSource& s, bool html) const
 {
     QStringList l;
-    l << tr("Gaia DR3 %1").arg(s.sourceId);
+    l << tr("Gaia DR4 %1").arg(s.sourceId);
     if (std::isfinite(s.gmag)) {
         QString g = tr("G = %1").arg(s.gmag, 0, 'f', 2);
         if (std::isfinite(_targetGmag))
@@ -939,7 +939,7 @@ void SkyMapWidget::contextMenuEvent(QContextMenuEvent* e)
     const Vec3 v = widgetToVec(pos);
     if (const GaiaFieldSource* s = gaiaSourceAt(pos)) {
         const qint64 id = s->sourceId;
-        menu.addAction(tr("Copy Gaia DR3 source id"), this, [id] {
+        menu.addAction(tr("Copy Gaia DR4 source id"), this, [id] {
             QApplication::clipboard()->setText(QString::number(id));
         });
         menu.addSeparator();

@@ -31,7 +31,7 @@ db.stars(columns=["alias", "teff", "logg"], where="teff > ? AND logg < ?", param
 db.find("PG 1618")                     # search ids, aliases, J-names, Gaia and TIC ids
 db.sql("SELECT alias, rv_k FROM stars WHERE rv_k > 100")   # any read-only query
 
-s = db.star("PG1618+562")              # id, alias, J-name, "Gaia DR3 ...", "TIC ..."
+s = db.star("PG1618+562")              # id, alias, J-name, "Gaia DR4 ...", "TIC ..."
 s.fields["teff"], s.teff               # the stars row; columns also as attributes
 
 for sp in s.spectra():                 # Spectrum: id, instrument, mjd, bjd, ...

@@ -2,6 +2,7 @@
 #include "importwizard/ImportStagingArea.h"
 #include "importwizard/SpectralFitImportPage.h"
 #include "catalog/CdsTapClient.h"
+#include "catalog/GaiaRelease.h"
 #include "app/Logger.h"
 #include "spectra/SpectrumReader.h"
 #include "app/ui/ApplicationController.h"
@@ -363,7 +364,7 @@ bool GaiaQueryTask::starNeedsGaiaData(const std::shared_ptr<Star> &star) const {
 
 void GaiaQueryTask::execute() {
     LOG_SET_THREAD_NAME("GaiaQuery");
-    LOG_INFO("Gaia", "Starting Gaia DR3 query task");
+    LOG_INFO("Gaia", QString("Starting %1 query task").arg(Gaia::label()));
 
     _networkManager = new QNetworkAccessManager();
 
@@ -391,6 +392,8 @@ void GaiaQueryTask::execute() {
     constexpr int                      kBatch = 5000;
 
     // ── Path 1: query by Gaia source id ───────────────────────────────
+    // Imported ids may be DR3 or DR4 numbers; Gaia::resolveIds maps DR3 ids
+    // that changed in DR4 and remembers the DR3 id beside the new one.
     for (int start = 0; start < static_cast<int>(idStars.size());
          start += kBatch) {
         int end = std::min(start + kBatch, static_cast<int>(idStars.size()));
@@ -407,13 +410,9 @@ void GaiaQueryTask::execute() {
             continue;
 
         QString err;
-        QString response = sendSourceIdLookup(sourceIds, err);
-        if (!err.isEmpty()) {
+        updateFromSourceIds(batch, sourceIds, modifiedStars, err);
+        if (!err.isEmpty())
             lastError = err;
-            continue;
-        }
-
-        parseSourceIdResponse(response, batch, modifiedStars);
     }
 
     // ── Path 2: positional cross-match (TAP upload) ───────────────────
@@ -428,17 +427,35 @@ void GaiaQueryTask::execute() {
                           .arg(end)
                           .arg(posStars.size()));
 
-        QString    adql  = buildPositionalQuery();
         QByteArray votbl = buildPositionVOTable(batch);
 
         QString err;
-        QString response = sendUploadQuery(adql, votbl, err);
+        QString response = sendUploadQuery(votbl, err);
         if (!err.isEmpty()) {
             lastError = err;
             continue;
         }
 
+        const size_t before = modifiedStars.size();
         parsePositionalResponse(response, batch, modifiedStars);
+
+        // The DR3 ids of the sources just matched, for SIMBAD and the other
+        // DR3-keyed services. Best effort: the star is complete without.
+        QStringList newIds;
+        for (size_t i = before; i < modifiedStars.size(); ++i)
+            newIds << Gaia::bareId(modifiedStars[i]->getSourceId());
+        QHash<QString, Gaia::Resolved> resolved;
+        if (!newIds.isEmpty()
+            && Gaia::resolveIds(_networkManager, newIds, resolved,
+                                CdsTap::Request(120000)).ok()) {
+            for (size_t i = before; i < modifiedStars.size(); ++i) {
+                const auto &star = modifiedStars[i];
+                const QString dr3 =
+                    resolved.value(Gaia::bareId(star->getSourceId())).dr3;
+                if (!dr3.isEmpty())
+                    star->setSourceIdDr3(dr3);
+            }
+        }
     }
 
     if (modifiedStars.empty() && !lastError.isEmpty()) {
@@ -474,35 +491,60 @@ void GaiaQueryTask::execute() {
     _networkManager->deleteLater();
 }
 
-QString GaiaQueryTask::sendSourceIdLookup(const QStringList &sourceIds,
-                                          QString           &error) {
-    CdsTap::VizierLookup lookup;
-    lookup.table     = "I/355/gaiadr3";
-    lookup.columns   = {"Source", "RA_ICRS", "DE_ICRS", "pmRA", "pmDE",
-                        "e_pmRA", "e_pmDE", "Plx", "e_Plx",
-                        "Gmag", "e_Gmag", "BPmag", "e_BPmag", "RPmag", "e_RPmag",
-                        "pmRApmDEcor", "PlxpmRAcor", "PlxpmDEcor"};
-    lookup.keyColumn = "Source";
-    lookup.keys      = sourceIds;
+int GaiaQueryTask::updateFromSourceIds(
+    const std::vector<std::shared_ptr<Star>> &stars, const QStringList &sourceIds,
+    std::vector<std::shared_ptr<Star>> &modified, QString &error) {
+    CdsTap::Request req(300000);
 
-    const CdsTap::Response resp =
-        CdsTap::lookupVizier(_networkManager, lookup, 300000);
-    if (!resp.ok()) {
-        error = resp.error;
-        return QString();
+    QHash<QString, Gaia::Resolved> resolved;
+    CdsTap::Response r = Gaia::resolveIds(_networkManager, sourceIds, resolved, req);
+    if (!r.ok()) {
+        error = r.error;
+        return 0;
     }
-    return QString::fromUtf8(resp.body);
+    QStringList dr4Ids;
+    for (const auto &res : std::as_const(resolved))
+        dr4Ids << res.dr4;
+
+    QHash<QString, Gaia::Record> records;
+    r = Gaia::fetchRecords(_networkManager, dr4Ids, records, req);
+    if (!r.ok()) {
+        error = r.error;
+        return 0;
+    }
+
+    int updatedCount = 0;
+    for (const auto &star : stars) {
+        const QString id = Gaia::bareId(star->getSourceId());
+        if (!resolved.contains(id))
+            continue;
+        const Gaia::Resolved res = resolved.value(id);
+        if (!records.contains(res.dr4)) {
+            LOG_DEBUG("Gaia", QString("No %1 source for id %2").arg(Gaia::label(), id));
+            continue;
+        }
+        Gaia::Record rec = records.value(res.dr4);
+        rec.dr3SourceId  = res.dr3;
+        if (Gaia::applyRecord(*star, rec, /*overwrite=*/false)) {
+            modified.push_back(star);
+            ++updatedCount;
+        }
+    }
+    LOG_INFO("Gaia", QString("Source-id path updated %1 stars").arg(updatedCount));
+    return updatedCount;
 }
 
-QString GaiaQueryTask::sendUploadQuery(const QString    &adql,
-                                       const QByteArray &votable,
-                                       QString          &error) {
+QString GaiaQueryTask::sendUploadQuery(const QByteArray &votable, QString &error) {
+    const QString adql = buildPositionalQueryForGaiaArchive();
+    if (adql.isEmpty()) {
+        error = QStringLiteral("no positional query for the Gaia archive");
+        return QString();
+    }
     // Rebuilt per attempt: a QHttpMultiPart is consumed by the reply that
     // sends it and cannot be replayed on a retry.
     auto makeBody = [&adql, &votable]() {
         QHttpMultiPart *multiPart =
             new QHttpMultiPart(QHttpMultiPart::FormDataType);
-
         auto addField = [multiPart](const QString &name, const QString &value) {
             QHttpPart part;
             part.setHeader(QNetworkRequest::ContentDispositionHeader,
@@ -510,13 +552,11 @@ QString GaiaQueryTask::sendUploadQuery(const QString    &adql,
             part.setBody(value.toUtf8());
             multiPart->append(part);
         };
-
         addField("REQUEST", "doQuery");
         addField("LANG", "ADQL");
         addField("FORMAT", "csv");
         addField("UPLOAD", "stars,param:upltable");
         addField("QUERY", adql);
-
         QHttpPart tablePart;
         tablePart.setHeader(QNetworkRequest::ContentTypeHeader,
                             QVariant("application/x-votable+xml"));
@@ -527,60 +567,14 @@ QString GaiaQueryTask::sendUploadQuery(const QString    &adql,
         multiPart->append(tablePart);
         return multiPart;
     };
-
-    const CdsTap::Response resp =
-        CdsTap::postVizierMultipart(_networkManager, makeBody, 300000);
-    if (resp.ok())
-        return QString::fromUtf8(resp.body);
-    if (!resp.unavailable || resp.cancelled) {
-        error = resp.error;
+    // Gaia DR4 is on the ESA archive only (no VizieR table yet).
+    const CdsTap::Response resp = CdsTap::postGaiaArchiveMultipart(
+        _networkManager, makeBody, CdsTap::Request(300000));
+    if (!resp.ok()) {
+        error = QString("ESA Gaia archive: %1").arg(resp.error);
         return QString();
     }
-
-    // Every VizieR TAP front end is down: the same crossmatch on the ESA Gaia
-    // archive, with its columns renamed to VizieR's so the parser is shared.
-    const QString archiveAdql = buildPositionalQueryForGaiaArchive();
-    if (archiveAdql.isEmpty()) {
-        error = resp.error;
-        return QString();
-    }
-    LOG_WARNING("Gaia", QString("VizieR unavailable (%1); crossmatching on the "
-                                "ESA Gaia archive").arg(resp.error));
-    auto makeArchiveBody = [&archiveAdql, &votable]() {
-        QHttpMultiPart *multiPart =
-            new QHttpMultiPart(QHttpMultiPart::FormDataType);
-        auto addField = [multiPart](const QString &name, const QString &value) {
-            QHttpPart part;
-            part.setHeader(QNetworkRequest::ContentDispositionHeader,
-                           QVariant(QString("form-data; name=\"%1\"").arg(name)));
-            part.setBody(value.toUtf8());
-            multiPart->append(part);
-        };
-        addField("REQUEST", "doQuery");
-        addField("LANG", "ADQL");
-        addField("FORMAT", "csv");
-        addField("UPLOAD", "stars,param:upltable");
-        addField("QUERY", archiveAdql);
-        QHttpPart tablePart;
-        tablePart.setHeader(QNetworkRequest::ContentTypeHeader,
-                            QVariant("application/x-votable+xml"));
-        tablePart.setHeader(
-            QNetworkRequest::ContentDispositionHeader,
-            QVariant("form-data; name=\"upltable\"; filename=\"upltable.xml\""));
-        tablePart.setBody(votable);
-        multiPart->append(tablePart);
-        return multiPart;
-    };
-    CdsTap::Request archiveReq(300000);
-    archiveReq.maxAttempts = 2;
-    const CdsTap::Response archive = CdsTap::postGaiaArchiveMultipart(
-        _networkManager, makeArchiveBody, archiveReq);
-    if (!archive.ok()) {
-        error = QString("VizieR: %1; ESA Gaia archive: %2")
-                    .arg(resp.error, archive.error);
-        return QString();
-    }
-    return QString::fromUtf8(archive.body);
+    return QString::fromUtf8(resp.body);
 }
 
 QString GaiaQueryTask::buildPositionalQueryForGaiaArchive() const {
@@ -592,40 +586,21 @@ QString GaiaQueryTask::buildPositionalQueryForGaiaArchive() const {
             QStringLiteral("g"), select))
         return QString();
     return QStringLiteral("SELECT tup.idx AS idx, %1 "
-                          "FROM gaiadr3.gaia_source AS g, TAP_UPLOAD.stars AS tup "
+                          "FROM %2 AS g, TAP_UPLOAD.stars AS tup "
                           "WHERE 1=CONTAINS(POINT('ICRS', g.ra, g.dec), "
                           "CIRCLE('ICRS', tup.ra, tup.dec, 0.000556))")
-        .arg(select);
+        .arg(select, Gaia::sourceTable());
 }
 
 QStringList GaiaQueryTask::sourceIdsOf(
     const std::vector<std::shared_ptr<Star>> &stars) const {
     QStringList sourceIds;
     for (const auto &star : stars) {
-        QString sourceId = star->getSourceId().trimmed();
-        if (sourceId.contains("DR3", Qt::CaseInsensitive)) {
-            QRegularExpression      re("(\\d{10,})");
-            QRegularExpressionMatch match = re.match(sourceId);
-            if (match.hasMatch())
-                sourceId = match.captured(1);
-        }
+        const QString sourceId = Gaia::bareId(star->getSourceId());
         if (!sourceId.isEmpty())
             sourceIds << sourceId;
     }
     return sourceIds;
-}
-
-QString GaiaQueryTask::buildPositionalQuery() const {
-    // 2 arcsec match radius (0.000556 deg). Server-side spatial join against
-    // the uploaded coordinate table -> one query per batch.
-    return QStringLiteral(
-        "SELECT tup.idx AS idx, g.Source, g.RA_ICRS, g.DE_ICRS, "
-        "g.pmRA, g.pmDE, g.e_pmRA, g.e_pmDE, g.Plx, g.e_Plx, "
-        "g.Gmag, g.e_Gmag, g.BPmag, g.e_BPmag, g.RPmag, g.e_RPmag, "
-        "g.pmRApmDEcor, g.PlxpmRAcor, g.PlxpmDEcor "
-        "FROM \"I/355/gaiadr3\" AS g, TAP_UPLOAD.stars AS tup "
-        "WHERE 1=CONTAINS(POINT('ICRS', g.RA_ICRS, g.DE_ICRS), "
-        "CIRCLE('ICRS', tup.ra, tup.dec, 0.000556))");
 }
 
 QByteArray GaiaQueryTask::buildPositionVOTable(
@@ -677,6 +652,7 @@ bool GaiaQueryTask::applyGaiaRow(const std::shared_ptr<Star> &star,
             QString sid = values[idx].trimmed().remove('"');
             if (!sid.isEmpty()) {
                 star->setSourceId(sid);
+                star->setGaiaRelease(Gaia::release());
                 updated = true;
             }
         }
@@ -723,62 +699,13 @@ bool GaiaQueryTask::applyGaiaRow(const std::shared_ptr<Star> &star,
     return updated;
 }
 
-int GaiaQueryTask::parseSourceIdResponse(
-    const QString &response, const std::vector<std::shared_ptr<Star>> &stars,
-    std::vector<std::shared_ptr<Star>> &modified) {
-    QStringList lines = response.split('\n', Qt::SkipEmptyParts);
-    if (lines.size() < 2) {
-        LOG_WARNING("Gaia",
-                    "No matching data found in Gaia DR3 (source query)");
-        return 0;
-    }
-
-    QStringList        headers = lines[0].split(',');
-    QMap<QString, int> colIndex;
-    for (int i = 0; i < headers.size(); ++i)
-        colIndex[headers[i].trimmed().toLower().remove('"')] = i;
-
-    QMap<QString, QStringList> gaiaData;
-    int                        sourceIdx = colIndex.value("source", -1);
-    for (int i = 1; i < lines.size(); ++i) {
-        QStringList values = lines[i].split(',');
-        if (sourceIdx >= 0 && sourceIdx < values.size()) {
-            QString sourceId   = values[sourceIdx].trimmed().remove('"');
-            gaiaData[sourceId] = values;
-        }
-    }
-
-    int updatedCount = 0;
-    for (const auto &star : stars) {
-        QString sourceId = star->getSourceId().trimmed();
-        if (sourceId.contains("DR3", Qt::CaseInsensitive)) {
-            QRegularExpression      re("(\\d{10,})");
-            QRegularExpressionMatch match = re.match(sourceId);
-            if (match.hasMatch())
-                sourceId = match.captured(1);
-        }
-        if (!gaiaData.contains(sourceId))
-            continue;
-
-        if (applyGaiaRow(star, colIndex, gaiaData[sourceId],
-                         /*setSourceId=*/false)) {
-            modified.push_back(star);
-            updatedCount++;
-        }
-    }
-
-    LOG_INFO("Gaia",
-             QString("Source-id path updated %1 stars").arg(updatedCount));
-    return updatedCount;
-}
-
 int GaiaQueryTask::parsePositionalResponse(
     const QString &response, const std::vector<std::shared_ptr<Star>> &posStars,
     std::vector<std::shared_ptr<Star>> &modified) {
     QStringList lines = response.split('\n', Qt::SkipEmptyParts);
     if (lines.size() < 2) {
-        LOG_WARNING("Gaia",
-                    "No matching data found in Gaia DR3 (positional query)");
+        LOG_WARNING("Gaia", QString("No matching data found in %1 (positional query)")
+                                .arg(Gaia::label()));
         return 0;
     }
 
@@ -849,6 +776,137 @@ int GaiaQueryTask::parsePositionalResponse(
 }
 
 // ============================================================================
+// GaiaRefreshTask Implementation
+// ============================================================================
+
+GaiaRefreshTask::GaiaRefreshTask(ApplicationController* controller,
+                                 const QString& projectId, bool pendingOnly,
+                                 QObject* parent)
+    : BackgroundTask(parent)
+    , _controller(controller)
+    , _projectId(projectId)
+    , _pendingOnly(pendingOnly)
+{
+}
+
+void GaiaRefreshTask::execute()
+{
+    LOG_SET_THREAD_NAME("GaiaRefresh");
+    DatabaseManager* db = _controller ? _controller->databaseManager() : nullptr;
+    if (!db) {
+        emit finished(false, "Gaia: no database");
+        return;
+    }
+
+    const auto rows = db->loadGaiaRows(_projectId, _pendingOnly);
+    if (rows.empty()) {
+        emit finished(true, QString("Gaia: all stars already use %1").arg(Gaia::label()));
+        return;
+    }
+    LOG_INFO("Gaia", QString("Refreshing %1 star(s) from %2").arg(rows.size()).arg(Gaia::label()));
+
+    QNetworkAccessManager nam;
+    CdsTap::Request       req(300000);
+    // The archive queues anonymous jobs; a whole refresh is worth waiting for.
+    req.maxAttempts = 8;
+
+    // Small enough that progress shows and a failure costs little.
+    constexpr int kBatch = 2000;
+    int nUpdated = 0, nNewId = 0, nNoCounterpart = 0;
+    QString lastError;
+
+    for (size_t start = 0; start < rows.size(); start += kBatch) {
+        const size_t end = std::min(rows.size(), start + kBatch);
+        emit progress(QString("Gaia: %1 refresh %2-%3 of %4...")
+                          .arg(Gaia::label())
+                          .arg(start + 1)
+                          .arg(end)
+                          .arg(rows.size()));
+
+        // Stars written after the switch already hold a DR4 id (marked DR4,
+        // or with their DR3 id beside it); only the others go through the
+        // DR3 -> DR4 crossmatch.
+        QStringList toResolve;
+        QHash<QString, Gaia::Resolved> resolved;
+        for (size_t i = start; i < end; ++i) {
+            const auto& s = *rows[i].star;
+            const QString id = Gaia::bareId(s.getSourceId());
+            if (id.isEmpty()) continue;
+            if (s.getGaiaRelease() == Gaia::release() || !s.getSourceIdDr3().isEmpty())
+                resolved.insert(id, {id, Gaia::bareId(s.getSourceIdDr3())});
+            else
+                toResolve << id;
+        }
+        CdsTap::Response r = Gaia::resolveIds(&nam, toResolve, resolved, req);
+        if (!r.ok()) {
+            lastError = r.error;
+            if (r.cancelled) break;
+            continue;
+        }
+        QStringList dr4Ids;
+        for (const auto& res : std::as_const(resolved)) dr4Ids << res.dr4;
+        QHash<QString, Gaia::Record> records;
+        r = Gaia::fetchRecords(&nam, dr4Ids, records, req);
+        if (!r.ok()) {
+            lastError = r.error;
+            if (r.cancelled) break;
+            continue;
+        }
+
+        std::vector<std::shared_ptr<Star>> changed;
+        QHash<QString, QStringList> changedByProject;
+        for (size_t i = start; i < end; ++i) {
+            const auto& star = rows[i].star;
+            const QString id = Gaia::bareId(star->getSourceId());
+            if (!resolved.contains(id)) continue;
+            const Gaia::Resolved res = resolved.value(id);
+            bool touched = false;
+            if (records.contains(res.dr4)) {
+                Gaia::Record rec = records.value(res.dr4);
+                rec.dr3SourceId = res.dr3;
+                if (res.dr4 != id) ++nNewId;
+                touched = Gaia::applyRecord(*star, rec, /*overwrite=*/true);
+            } else if (star->getGaiaRelease().isEmpty()) {
+                // No DR4 source: the row keeps its DR3 values, now labelled
+                // as such, so the automatic refresh does not ask again.
+                star->setGaiaRelease(Gaia::previousRelease());
+                ++nNoCounterpart;
+                touched = true;
+            }
+            if (touched) {
+                changed.push_back(star);
+                changedByProject[rows[i].projectId] << star->getId();
+            }
+        }
+        if (changed.empty()) continue;
+        if (!db->updateGaiaColumns(changed)) {
+            lastError = QStringLiteral("database write failed");
+            continue;
+        }
+        nUpdated += int(changed.size());
+
+        QMetaObject::invokeMethod(
+            _controller,
+            [controller = _controller, changedByProject]() {
+                for (auto it = changedByProject.cbegin(); it != changedByProject.cend(); ++it)
+                    controller->reloadStarsInPlace(it.key(), it.value());
+            },
+            Qt::QueuedConnection);
+    }
+
+    QString msg = QString("Gaia: %1 star(s) updated from %2").arg(nUpdated).arg(Gaia::label());
+    if (nNewId > 0) msg += QString(", %1 with a new source id").arg(nNewId);
+    if (nNoCounterpart > 0)
+        msg += QString(", %1 without a %2 counterpart").arg(nNoCounterpart).arg(Gaia::release());
+    if (!lastError.isEmpty()) {
+        LOG_WARNING("Gaia", QString("Refresh incomplete: %1").arg(lastError));
+        msg += QString(" (incomplete: %1)").arg(lastError);
+    }
+    LOG_INFO("Gaia", msg);
+    emit finished(lastError.isEmpty() || nUpdated > 0, msg);
+}
+
+// ============================================================================
 // SimbadQueryTask Implementation
 // ============================================================================
 
@@ -883,14 +941,12 @@ QString SimbadQueryTask::generateSimbadScript()
     script += "\"%BIBCODELIST\"\n";
     
     int validStars = 0;
+    // SIMBAD names Gaia sources by their DR3 id (Gaia::simbadIdent); the
+    // replies are matched back the same way.
     for (const auto& star : _stars) {
-        QString sourceId = star->getSourceId();
-        if (!sourceId.isEmpty()) {
-            sourceId = sourceId.trimmed();
-            if (!sourceId.contains("DR3", Qt::CaseInsensitive)) {
-                sourceId = "Gaia DR3 " + sourceId;
-            }
-            script += QString("query id %1\n").arg(sourceId);
+        const QString ident = Gaia::simbadIdent(*star);
+        if (!ident.isEmpty()) {
+            script += QString("query id %1\n").arg(ident);
             validStars++;
         } else if (!star->getAlias().isEmpty()) {
             script += QString("query id %1\n").arg(star->getAlias());
@@ -998,15 +1054,8 @@ void SimbadQueryTask::execute()
     std::vector<std::shared_ptr<Star>> starsToSave;
     
     for (auto& star : _stars) {
-        QString sourceId = star->getSourceId().trimmed();
-        
-        QRegularExpression re("(\\d{10,})");
-        QRegularExpressionMatch match = re.match(sourceId);
-        if (match.hasMatch()) {
-            sourceId = match.captured(1);
-        }
-        
-        if (bibcodes.contains(sourceId)) {
+        const QString sourceId = Gaia::dr3IdOf(*star);
+        if (!sourceId.isEmpty() && bibcodes.contains(sourceId)) {
             const QStringList& starBibcodes = bibcodes[sourceId];
             bool updated = false;
             for (const QString& bibcode : starBibcodes) {

@@ -5,6 +5,7 @@
 #include "db/DatabaseManager.h" // adjust include path to your DatabaseManager
 #include "core/Star.h"
 #include "catalog/CdsTapClient.h"
+#include "catalog/GaiaRelease.h"
 #include "catalog/StarResolver.h"
 #include "app/Logger.h"
 
@@ -97,7 +98,7 @@ void ReidentifyStarDialog::setupUi() {
 
     QString cur  = _star
                        ? (_star->getAlias().isEmpty()
-                              ? QString("Gaia DR3 %1").arg(_star->getSourceId())
+                              ? Gaia::designation(*_star)
                               : _star->getAlias())
                        : QString();
     _headerLabel = new QLabel(
@@ -150,7 +151,7 @@ void ReidentifyStarDialog::setupUi() {
     manualRow->addWidget(new QLabel("Or enter manually:", this));
     _manualEdit = new QLineEdit(this);
     _manualEdit->setPlaceholderText(
-        "Name (e.g. Gaia DR3 12345, TIC 9999, HD 1234) or \"ra dec\" in deg");
+        "Name (e.g. Gaia DR4 12345, TIC 9999, HD 1234) or \"ra dec\" in deg");
     manualRow->addWidget(_manualEdit, 1);
     _manualBtn = new QPushButton("Resolve", this);
     connect(_manualBtn, &QPushButton::clicked, this,
@@ -220,7 +221,7 @@ void ReidentifyStarDialog::onSearch() {
     }
 
     setBusy(true);
-    setStatus("Searching Gaia DR3\u2026");
+    setStatus(QString("Searching %1\u2026").arg(Gaia::label()));
     QApplication::processEvents();
 
     std::vector<Candidate> found;
@@ -252,10 +253,12 @@ void ReidentifyStarDialog::populateTable() {
     _table->setRowCount(static_cast<int>(_candidates.size()));
     for (int i = 0; i < static_cast<int>(_candidates.size()); ++i) {
         const Candidate &c = _candidates[i];
+        const QString    gaia = QString("Gaia %1 %2")
+                                    .arg(c.sourceIdIsDr3 ? Gaia::previousRelease()
+                                                         : Gaia::release(),
+                                         c.sourceId);
         QString          name =
-            c.alias.isEmpty()
-                ? QString("Gaia DR3 %1").arg(c.sourceId)
-                : QString("%1  (Gaia DR3 %2)").arg(c.alias, c.sourceId);
+            c.alias.isEmpty() ? gaia : QString("%1  (%2)").arg(c.alias, gaia);
 
         auto *nameItem = new QTableWidgetItem(name);
         auto *gItem    = new QTableWidgetItem(
@@ -301,8 +304,15 @@ void ReidentifyStarDialog::onManualResolve() {
     // Build a SIMBAD query from the free-form identifier.
     QString q;
     QString num = digitsOnly(text);
-    if (text.startsWith("Gaia", Qt::CaseInsensitive) && !num.isEmpty())
-        q = QString("query id Gaia DR3 %1").arg(num);
+    if (text.startsWith("Gaia", Qt::CaseInsensitive) && !num.isEmpty()) {
+        // SIMBAD lists DR3 ids: a DR4 id that changed is mapped back first.
+        QString dr3 = num;
+        QHash<QString, Gaia::Resolved> res;
+        if (Gaia::resolveIds(_network, {num}, res, CdsTap::Request(30000)).ok()
+            && !res.value(num).dr3.isEmpty())
+            dr3 = res.value(num).dr3;
+        q = QString("query id Gaia DR3 %1").arg(dr3);
+    }
     else if (text.startsWith("TIC", Qt::CaseInsensitive) && !num.isEmpty())
         q = QString("query id TIC %1").arg(num);
     else
@@ -327,7 +337,7 @@ void ReidentifyStarDialog::onManualResolve() {
             GaiaData g;
             QString  gerr;
             if (fetchGaiaFull(num, g, gerr) && g.ok) {
-                rRa = g.ra; rDec = g.dec; via = "Gaia DR3";
+                rRa = g.ra; rDec = g.dec; via = Gaia::label();
             }
         } else if (text.startsWith("TIC", Qt::CaseInsensitive) && !num.isEmpty()) {
             StarResolver::TicEntry t;
@@ -376,8 +386,9 @@ void ReidentifyStarDialog::onManualResolve() {
 
     // Present the resolved object as a single (selected) candidate.
     Candidate c;
-    c.sourceId  = ids.sourceId;
-    c.alias     = ids.mainId;
+    c.sourceId      = ids.sourceId;
+    c.sourceIdIsDr3 = true;
+    c.alias         = ids.mainId;
     c.ra        = ids.ra;
     c.dec       = ids.dec;
     c.sepArcsec = std::numeric_limits<double>::quiet_NaN();
@@ -389,7 +400,7 @@ void ReidentifyStarDialog::onManualResolve() {
 
     if (c.sourceId.isEmpty())
         setStatus(
-            "Resolved (no Gaia DR3 id - Gaia photometry will be skipped).",
+            "Resolved (no Gaia id - Gaia photometry will be skipped).",
             false);
     else
         setStatus(QString("Resolved to Gaia DR3 %1.").arg(c.sourceId));
@@ -415,11 +426,25 @@ void ReidentifyStarDialog::onApply() {
     setStatus("Fetching metadata\u2026");
     QApplication::processEvents();
 
-    // 1) Refresh cross-IDs / alias / tic from SIMBAD when we have a Gaia id.
-    ResolvedIds ids;
+    // 1) Full Gaia DR4 astrometry/photometry, which also settles the DR4
+    //    and DR3 ids of the source.
+    GaiaData g;
     if (!c.sourceId.isEmpty()) {
+        QString gerr;
+        if (!fetchGaiaFull(c.sourceId, g, gerr)) {
+            setBusy(false);
+            setStatus(QString("%1 fetch failed: %2").arg(Gaia::label(), gerr), true);
+            return;
+        }
+    }
+    // The id SIMBAD knows the source by.
+    const QString dr3Id = g.ok ? g.dr3Id : (c.sourceIdIsDr3 ? c.sourceId : QString());
+
+    // 2) Refresh cross-IDs / alias / tic from SIMBAD when we have a DR3 id.
+    ResolvedIds ids;
+    if (!dr3Id.isEmpty()) {
         QString serr;
-        if (!resolveSimbad(QString("query id Gaia DR3 %1").arg(c.sourceId), ids,
+        if (!resolveSimbad(QString("query id Gaia DR3 %1").arg(dr3Id), ids,
                            serr))
             LOG_WARNING("ReidentifyStarDialog",
                         QString("SIMBAD failed: %1").arg(serr));
@@ -427,17 +452,6 @@ void ReidentifyStarDialog::onApply() {
         ids.mainId = c.alias;
         ids.ra     = c.ra;
         ids.dec    = c.dec;
-    }
-
-    // 2) Full Gaia DR3 astrometry/photometry.
-    GaiaData g;
-    if (!c.sourceId.isEmpty()) {
-        QString gerr;
-        if (!fetchGaiaFull(c.sourceId, g, gerr)) {
-            setBusy(false);
-            setStatus(QString("Gaia DR3 fetch failed: %1").arg(gerr), true);
-            return;
-        }
     }
 
     // Final coordinates: prefer Gaia, then SIMBAD, then candidate.
@@ -466,8 +480,15 @@ void ReidentifyStarDialog::onApply() {
     Star &s = *_star;
 
     // Identity
-    if (!c.sourceId.isEmpty())
+    if (g.ok) {
+        s.setSourceId(g.dr4Id);
+        s.setSourceIdDr3(g.dr3Id);
+        s.setGaiaRelease(Gaia::release());
+    } else if (!c.sourceId.isEmpty()) {
         s.setSourceId(c.sourceId);
+        s.setSourceIdDr3(QString());
+        s.setGaiaRelease(c.sourceIdIsDr3 ? Gaia::previousRelease() : Gaia::release());
+    }
     if (!ids.tic.isEmpty())
         s.setTic(ids.tic);
     if (!ids.mainId.isEmpty())
@@ -499,10 +520,10 @@ void ReidentifyStarDialog::onApply() {
     s.setBpRp(g.bp_rp);
 
     // 3) Bibliography - replace the bibcode list.
-    if (_bibliographyCheck->isChecked() && !c.sourceId.isEmpty()) {
+    if (_bibliographyCheck->isChecked() && !dr3Id.isEmpty()) {
         std::vector<QString> bibs;
         QString              berr;
-        if (fetchBibcodes(c.sourceId, bibs, berr)) {
+        if (fetchBibcodes(dr3Id, bibs, berr)) {
             s.setBibcodes(bibs); // intentional full replace
         } else {
             LOG_WARNING(
@@ -516,19 +537,18 @@ void ReidentifyStarDialog::onApply() {
 
     setBusy(false);
     LOG_INFO("ReidentifyStarDialog",
-             QString("Re-identified star %1 -> Gaia DR3 %2")
-                 .arg(s.getId(), s.getSourceId()));
+             QString("Re-identified star %1 -> %2 %3")
+                 .arg(s.getId(), Gaia::label(), s.getSourceId()));
     accept();
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Gaia cone search (VizieR TAP)
+// Gaia cone search (ESA Gaia archive)
 // ─────────────────────────────────────────────────────────────────────────────
 bool ReidentifyStarDialog::coneSearchGaia(double ra, double dec,
                                           double                  radiusArcsec,
                                           std::vector<Candidate> &out,
                                           QString                &err) {
-    // VizieR TAP, else the ESA Gaia archive.
     std::vector<StarResolver::GaiaSource> found;
     const StarResolver::Outcome o =
         StarResolver::gaiaCone(_network, ra, dec, radiusArcsec, found);
@@ -569,63 +589,51 @@ bool ReidentifyStarDialog::resolveSimbad(const QString &queryStr,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Full Gaia DR3 record - mirrors AddStarDialog::fetchGaiaDR3
+// Full Gaia DR4 record
 // ─────────────────────────────────────────────────────────────────────────────
 bool ReidentifyStarDialog::fetchGaiaFull(const QString &sourceId, GaiaData &out,
                                          QString &err) {
-    CdsTap::VizierLookup lookup;
-    lookup.table     = "I/355/gaiadr3";
-    lookup.columns   = {"Source", "RA_ICRS", "DE_ICRS", "pmRA", "pmDE",
-                        "e_pmRA", "e_pmDE", "Plx", "e_Plx",
-                        "Gmag", "BPmag", "RPmag",
-                        "FG", "e_FG", "FBP", "e_FBP", "FRP", "e_FRP",
-                        "pmRApmDEcor", "PlxpmRAcor", "PlxpmDEcor"};
-    lookup.keyColumn = "Source";
-    lookup.keys      = {sourceId};
-
-    const CdsTap::Response resp = CdsTap::lookupVizier(_network, lookup, 30000);
-    if (!resp.ok()) {
-        err = resp.error;
+    CdsTap::Request req(30000);
+    QHash<QString, Gaia::Resolved> resolved;
+    CdsTap::Response r = Gaia::resolveIds(_network, {sourceId}, resolved, req);
+    if (!r.ok()) {
+        err = r.error;
         return false;
     }
-
-    const DelimitedTable::Csv csv = DelimitedTable::parseCsv(resp.body);
-    if (csv.isEmpty()) {
-        err = "no Gaia DR3 record";
+    const Gaia::Resolved res = resolved.value(Gaia::bareId(sourceId));
+    QHash<QString, Gaia::Record> records;
+    if (!res.dr4.isEmpty())
+        r = Gaia::fetchRecords(_network, {res.dr4}, records, req);
+    if (!r.ok()) {
+        err = r.error;
         return false;
     }
-
-    out.ra      = csv.number(0, "ra_icrs");
-    out.dec     = csv.number(0, "de_icrs");
-    out.pmra    = csv.number(0, "pmra");
-    out.pmdec   = csv.number(0, "pmde");
-    out.e_pmra  = csv.number(0, "e_pmra");
-    out.e_pmdec = csv.number(0, "e_pmde");
-    out.plx     = csv.number(0, "plx");
-    out.e_plx   = csv.number(0, "e_plx");
-    out.gmag    = csv.number(0, "gmag");
-    out.bp      = csv.number(0, "bpmag");
-    out.rp      = csv.number(0, "rpmag");
-
-    static constexpr double kPogson = 2.5 / 2.302585092994046;
-    auto magErr = [&](const char *f, const char *eF) -> double {
-        double F   = csv.number(0, QString::fromLatin1(f));
-        double eFv = csv.number(0, QString::fromLatin1(eF));
-        if (std::isnan(F) || std::isnan(eFv) || F <= 0.0 || eFv <= 0.0)
-            return std::numeric_limits<double>::quiet_NaN();
-        return kPogson * (eFv / F);
-    };
-    out.e_gmag = magErr("fg", "e_fg");
-    out.e_bp   = magErr("fbp", "e_fbp");
-    out.e_rp   = magErr("frp", "e_frp");
-
-    out.pmra_pmdec_corr = csv.number(0, "pmrapmdecor");
-    out.plx_pmra_corr   = csv.number(0, "plxpmracor");
-    out.plx_pmdec_corr  = csv.number(0, "plxpmdecor");
-
+    if (!records.contains(res.dr4)) {
+        err = QString("no %1 record").arg(Gaia::label());
+        return false;
+    }
+    const Gaia::Record &g = records.value(res.dr4);
+    out.dr4Id           = res.dr4;
+    out.dr3Id           = res.dr3;
+    out.ra              = g.ra;
+    out.dec             = g.dec;
+    out.pmra            = g.pmra;
+    out.pmdec           = g.pmdec;
+    out.e_pmra          = g.ePmra;
+    out.e_pmdec         = g.ePmdec;
+    out.plx             = g.plx;
+    out.e_plx           = g.ePlx;
+    out.gmag            = g.gmag;
+    out.e_gmag          = g.eGmag;
+    out.bp              = g.bp;
+    out.e_bp            = g.eBp;
+    out.rp              = g.rp;
+    out.e_rp            = g.eRp;
+    out.pmra_pmdec_corr = g.pmraPmdecCorr;
+    out.plx_pmra_corr   = g.plxPmraCorr;
+    out.plx_pmdec_corr  = g.plxPmdecCorr;
     if (!std::isnan(out.bp) && !std::isnan(out.rp))
         out.bp_rp = out.bp - out.rp;
-
     out.ok = true;
     return true;
 }

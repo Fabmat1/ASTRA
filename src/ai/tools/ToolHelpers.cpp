@@ -53,6 +53,8 @@ QJsonObject starBrief(const Star& s)
     if (!s.getAlias().isEmpty())    o.insert(QStringLiteral("alias"), s.getAlias());
     if (!s.getSourceId().isEmpty()) o.insert(QStringLiteral("source_id"), s.getSourceId());
     if (!s.getJName().isEmpty())    o.insert(QStringLiteral("jname"), s.getJName());
+    if (!s.getSourceIdDr3().isEmpty()) o.insert(QStringLiteral("source_id_dr3"), s.getSourceIdDr3());
+    if (!s.getGaiaRelease().isEmpty()) o.insert(QStringLiteral("gaia_release"), s.getGaiaRelease());
     o.insert(QStringLiteral("ra"), num(s.getRa()));
     o.insert(QStringLiteral("dec"), num(s.getDec()));
     return o;

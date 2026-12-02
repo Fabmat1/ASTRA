@@ -244,6 +244,8 @@ public:
     /// nothing was started).
     QString onFetchSpectra();
     void onExportTable();
+    /// Moves the open project's stars to the current Gaia release.
+    void onRefreshGaia();
     void onShareStars();
     void onReceiveStars();
 

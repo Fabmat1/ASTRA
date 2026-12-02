@@ -4,12 +4,13 @@
 // Re-identify dialogs, built so that no single archive is a hard dependency.
 //
 // SIMBAD stays the first choice because one query gives the main id, the Gaia
-// DR3 id, the TIC and a position. It is asked on every mirror (CDS, CfA). When
+// DR3 id (SIMBAD had no DR4 ids at the DR4 release; Gaia::resolveIds maps
+// them), the TIC and a position. It is asked on every mirror (CDS, CfA). When
 // no SIMBAD answers, the same facts come from elsewhere:
 //
 //   name     -> position   MAST name lookup, NED, then Sesame on the VizieR
 //                          mirrors (IDIA, CfA), which also reach NED and VizieR
-//   position -> Gaia DR3   VizieR TAP, else the ESA Gaia archive
+//   position -> Gaia DR4   the ESA Gaia archive (VizieR has no DR4 yet)
 //   position -> TIC        MAST (TIC v8.2)
 //   TIC      -> position   MAST
 //   J-name   -> position   parsed locally (also when embedded: "SDSS J1533...")
@@ -35,8 +36,8 @@ namespace StarResolver {
 inline constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 
 // Match radius for a position typed or resolved to sub-arcsecond precision.
-// 3 arcsec is the import wizard's convention; it also absorbs the 2000 -> 2016
-// epoch difference for proper motions up to ~200 mas/yr.
+// 3 arcsec is the import wizard's convention; it also absorbs the 2000 -> 2017.5
+// epoch difference for proper motions up to ~170 mas/yr.
 inline constexpr double kDefaultMatchArcsec = 3.0;
 
 // The largest bin a J-designation may imply and still be matched to a single
@@ -52,7 +53,8 @@ struct Outcome {
 };
 
 struct SimbadIds {
-    QString mainId, sourceId, tic;
+    QString mainId, tic;
+    QString sourceId;   // Gaia DR3, the release SIMBAD lists
     double  ra = kNaN, dec = kNaN;
 };
 
@@ -85,7 +87,8 @@ struct GaiaSource {
     double  ra = kNaN, dec = kNaN, gmag = kNaN, sepArcsec = kNaN;
 };
 
-// Gaia DR3 sources within `radiusArcsec`, nearest first.
+// Gaia DR4 sources within `radiusArcsec`, nearest first. Positions are the
+// catalogue's (epoch J2017.5).
 Outcome gaiaCone(QNetworkAccessManager *nam, double ra, double dec,
                  double radiusArcsec, std::vector<GaiaSource> &out,
                  int timeoutMs = 30000);

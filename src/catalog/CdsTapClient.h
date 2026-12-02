@@ -40,8 +40,9 @@ const QStringList &simbadMirrors();
 // query, else CDS unless CDS has failed recently.
 QString simbadWebBase();
 
-// ESA's own Gaia archive, independent of CDS: the fallback for the Gaia DR3
-// lookups when every VizieR front end is down.
+// ESA's own Gaia archive, independent of CDS: the only source of Gaia DR4
+// (see catalog/GaiaRelease.h), and the fallback for DR3 lookups when every
+// VizieR front end is down.
 QString gaiaArchiveTapUrl();
 
 // Whether a host has failed at the transport level within the last few
@@ -144,8 +145,9 @@ Response postGaiaArchiveMultipart(QNetworkAccessManager                     *nam
                                   const std::function<QHttpMultiPart *()> &makeBody,
                                   const Request                            &req);
 
-// The gaiadr3.gaia_source expression for a VizieR I/355/gaiadr3 column, or
-// an empty string for a column with no mapping. Magnitude errors are derived
+// The gaia_source expression for a VizieR I/355/gaiadr3-style column, or
+// an empty string for a column with no mapping. gaiadr3 and gaiadr4 share the
+// column names. Magnitude errors are derived
 // the way VizieR derives them (flux error plus the band zero-point error), so
 // the values agree with VizieR's to the printed digit.
 QString gaiaArchiveExpression(const QString &vizierColumn);
@@ -156,12 +158,12 @@ bool gaiaArchiveSelectList(const QStringList &columns, const QString &tableAlias
                            QString &out);
 
 // The rows of one VizieR table whose integer `keyColumn` is one of `keys`:
-// the Gaia DR3 by-source_id lookups. Unlike free ADQL this has an ASU
+// the Gaia by-source_id lookups. Unlike free ADQL this has an ASU
 // (viz-bin) equivalent, and the ASU front ends are separate services from the
 // TAP cluster - on 2026-10-18 TAPVizieR answered every request with a 503
 // while CDS's ASU kept working.
 struct VizierLookup {
-    QString     table;       // "I/355/gaiadr3"
+    QString     table;       // "I/355/gaiadr3", or Gaia::lookupTable()
     QStringList columns;     // output columns, VizieR names
     QString     keyColumn;   // "Source"
     QStringList keys;        // decimal integers
@@ -180,7 +182,8 @@ struct AsuMirror {
 const QList<AsuMirror> &vizierAsuMirrors();
 
 // Runs the lookup on TAPVizieR and, when TAP is unavailable, repeats it on
-// the ESA Gaia archive (I/355/gaiadr3 only) and then the ASU mirrors. Either way the body is CSV with `columns` as the header,
+// the ESA Gaia archive (I/355/gaiadr3 only) and then the ASU mirrors. A
+// lookup of Gaia::lookupTable() (DR4) goes to the ESA archive alone. Either way the body is CSV with `columns` as the header,
 // so callers parse one format. A query TAP rejects is not retried on ASU.
 Response lookupVizier(QNetworkAccessManager *nam, const VizierLookup &lookup,
                       const Request &req);

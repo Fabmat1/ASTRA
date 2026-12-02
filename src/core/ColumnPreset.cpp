@@ -58,6 +58,8 @@ void ColumnPresetManager::buildColumnRegistry() {
         {"source_id", "Source ID", "Identification", false},
         {"tic", "TIC", "Identification", false},
         {"jname", "J-Name", "Identification", false},
+        {"source_id_dr3", "Gaia DR3 ID", "Identification", false},
+        {"gaia_release", "Gaia Release", "Identification", false},
 
         // ── Astrometry ──────────────────────────────────────────────────────
         {"ra", "RA", "Astrometry", false},

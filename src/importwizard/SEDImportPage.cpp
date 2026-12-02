@@ -381,7 +381,7 @@ void SEDImportPage::matchEntriesToStars() {
         double  ra  = entry.coordsValid ? entry.ra : std::nan("");
         double  dec = entry.coordsValid ? entry.dec : std::nan("");
 
-        // Extract Gaia DR3 source_id from object name
+        // Gaia source_id (any release) from the object name
         if (!entry.objectName.isEmpty()) {
             static QRegularExpression gaiaRe(R"(Gaia\s+DR\d\s+(\d+))");
             auto                      m = gaiaRe.match(entry.objectName);

@@ -198,9 +198,9 @@ def find_star(conn, name):
     alias/jname. Exits with a message if nothing or several stars match.
     """
     name = name.strip()
-    # tolerate "Gaia DR3 123..." / "TIC 123..." style identifiers
+    # tolerate "Gaia DR4 123..." / "TIC 123..." style identifiers
     stripped = name
-    for prefix in ("gaia dr3", "gaia dr2", "gaia", "tic"):
+    for prefix in ("gaia dr4", "gaia dr3", "gaia dr2", "gaia", "tic"):
         if name.lower().startswith(prefix + " "):
             stripped = name[len(prefix):].strip()
             break

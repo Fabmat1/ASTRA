@@ -1,4 +1,5 @@
 #include "app/ui/StarDetailView.h"
+#include "catalog/GaiaRelease.h"
 #include "catalog/CdsTapClient.h"
 #include "core/Star.h"
 #include "core/Project.h"
@@ -756,7 +757,8 @@ void StarDetailView::onShowInSimbad()
     const QString base = CdsTap::simbadWebBase();
 
     QString url;
-    const QString sid = _star->getSourceId().trimmed();
+    // SIMBAD lists Gaia DR3 ids; a DR4-only source is looked up by position.
+    const QString sid = Gaia::dr3IdOf(*_star);
     if (!sid.isEmpty()) {
         url = QString("%1/simbad/sim-id?Ident=Gaia+DR3+%2&submit=submit+id").arg(base, sid);
     } else if (Star::isSet(_star->getRa()) && Star::isSet(_star->getDec())) {

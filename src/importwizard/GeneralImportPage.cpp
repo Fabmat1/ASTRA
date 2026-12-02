@@ -141,7 +141,7 @@ GeneralImportPage::GeneralImportPage(QWidget* parent)
     QGroupBox* queryOptionsGroup = new QGroupBox("Additional Queries");
     QVBoxLayout* queryLayout = new QVBoxLayout;
     
-    _gaiaCheckBox = new QCheckBox("Query Gaia DR3 via VizieR for missing astrometry data");
+    _gaiaCheckBox = new QCheckBox("Query Gaia DR4 for missing astrometry data");
     queryLayout->addWidget(_gaiaCheckBox);
     
     _simbadCheckBox = new QCheckBox("Query SIMBAD for bibliography codes");
@@ -198,7 +198,8 @@ void GeneralImportPage::updateSimbadWarning()
 void GeneralImportPage::setupColumnAliases()
 {
     // Define common aliases for each field (case-insensitive)
-    _columnAliases["source_id"] = {"source_id", "gaia_id", "gaia_source_id", "id", "gaia dr3", "gaiaid", "gaia", "designation", "gaia_designation", "dr3_source_id", "dr3name"}; //, "gaiaedr3"};
+    // DR3 or DR4 ids alike: the Gaia query resolves DR3 ids to DR4.
+    _columnAliases["source_id"] = {"source_id", "gaia_id", "gaia_source_id", "id", "gaia dr4", "gaia dr3", "gaiaid", "gaia", "designation", "gaia_designation", "dr4_source_id", "dr3_source_id", "dr4name", "dr3name"}; //, "gaiaedr3"};
     _columnAliases["alias"] = {"alias", "name", "star_name", "identifier", "star", "object", "main_id", "simbad_id", "simbad", "target", "obj_name", "objname"};
     _columnAliases["tic"] = {"tic", "tic_id", "tess_id", "tessid"};
     _columnAliases["jname"] = {"jname", "2mass", "2mass_id", "j2000_name", "2massid", "twomass"};
@@ -1260,7 +1261,7 @@ void GeneralImportPage::applyValueToStar(std::shared_ptr<Star> star, const QStri
     
     // String fields
     if (field == "alias") star->setAlias(value.toString());
-    // Gaia ids arrive both as "Gaia DR3 385485619900166400" and bare; store the
+    // Gaia ids arrive both as "Gaia DR4 385485619900166400" and bare; store the
     // bare number so table imports and catalogue queries agree.
     else if (field == "source_id") star->setSourceId(StarMatching::normalizeSourceId(value.toString()));
     else if (field == "tic") star->setTic(value.toString());

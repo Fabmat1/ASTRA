@@ -190,7 +190,7 @@ void LightcurveFetchSessionsDialog::onSelectionChanged()
     bool found = false;
     const auto info = _service->sessionInfo(id, &found);
     if (found) {
-        _statusLbl->setText(QString("%1 - Gaia DR3 %2 - %3%4")
+        _statusLbl->setText(QString("%1 - Gaia DR4 %2 - %3%4")
                                 .arg(info.starLabel,
                                      info.gaiaId,
                                      LightcurveFetchService::stateLabel(info.state),

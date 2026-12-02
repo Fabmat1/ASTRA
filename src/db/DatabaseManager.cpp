@@ -250,6 +250,10 @@ bool DatabaseManager::createTables()
             -- "123..."), so identifier matching is an indexed equality rather
             -- than a suffix LIKE that has to scan the table.
             source_id_norm TEXT,
+            -- Gaia DR3 id of a star whose source_id was moved to DR4, and the
+            -- release the Gaia columns come from (empty = written before DR4).
+            source_id_dr3 TEXT,
+            gaia_release TEXT,
             tic TEXT,
             jname TEXT,
             ra REAL,
@@ -1043,6 +1047,10 @@ bool DatabaseManager::runMigrations()
 
         // Normalized identifier for indexed star matching
         "ALTER TABLE stars ADD COLUMN source_id_norm TEXT",
+        // Gaia DR4 (2026-12-02): the DR3 id beside a migrated source_id, and
+        // the release the Gaia columns were taken from.
+        "ALTER TABLE stars ADD COLUMN source_id_dr3 TEXT",
+        "ALTER TABLE stars ADD COLUMN gaia_release TEXT",
         // H-alpha core deviation of a mass-fit attempt; see AttemptSummary.
         "ALTER TABLE mass_fit_attempts ADD COLUMN ha_core REAL",
 
@@ -1496,6 +1504,7 @@ bool DatabaseManager::createIndexes()
         "CREATE INDEX IF NOT EXISTS idx_rv_fits_curve ON rv_fits(curve_id)",
         "CREATE INDEX IF NOT EXISTS idx_stars_source_id ON stars(project_id, source_id)",
         "CREATE INDEX IF NOT EXISTS idx_stars_source_id_norm ON stars(project_id, source_id_norm)",
+        "CREATE INDEX IF NOT EXISTS idx_stars_source_id_dr3 ON stars(project_id, source_id_dr3)",
         // Partial index over exactly the rows the source_id_norm backfill still
         // has to visit. It is empty once the backfill has run, which turns the
         // check on every later start from a full table scan into a no-op - it
@@ -1592,6 +1601,8 @@ std::vector<std::shared_ptr<Star>> DatabaseManager::loadStarsWhere(const QString
     const int idxSourceId = rec.indexOf("source_id");
     const int idxTic = rec.indexOf("tic");
     const int idxJname = rec.indexOf("jname");
+    const int idxSourceIdDr3 = rec.indexOf("source_id_dr3");
+    const int idxGaiaRelease = rec.indexOf("gaia_release");
     const int idxRa = rec.indexOf("ra");
     const int idxDec = rec.indexOf("dec");
     const int idxPmra = rec.indexOf("pmra");
@@ -1802,6 +1813,10 @@ std::vector<std::shared_ptr<Star>> DatabaseManager::loadStarsWhere(const QString
         star->setSourceId(query.value(idxSourceId).toString());
         star->setTic(query.value(idxTic).toString());
         star->setJName(query.value(idxJname).toString());
+        if (idxSourceIdDr3 >= 0)
+            star->setSourceIdDr3(query.value(idxSourceIdDr3).toString());
+        if (idxGaiaRelease >= 0)
+            star->setGaiaRelease(query.value(idxGaiaRelease).toString());
         
         star->setRa(query.value(idxRa).toDouble());
         star->setDec(query.value(idxDec).toDouble());
@@ -2281,6 +2296,17 @@ bool DatabaseManager::saveSpectrum(const QString            &starId,
                                    bool cascadeFits)
 {
     return _spectra->saveSpectrum(starId, spectrum, cascadeFits);
+}
+
+std::vector<StarRepository::GaiaRow> DatabaseManager::loadGaiaRows(const QString& projectId,
+                                                                   bool pendingOnly)
+{
+    return _stars->loadGaiaRows(projectId, pendingOnly);
+}
+
+bool DatabaseManager::updateGaiaColumns(const std::vector<std::shared_ptr<Star>>& stars)
+{
+    return _stars->updateGaiaColumns(stars);
 }
 
 bool DatabaseManager::updateSpectraCounts(const QString& starId, int nSpectra,

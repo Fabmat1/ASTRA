@@ -1297,6 +1297,8 @@ QJsonObject starToJson(Star &s, BlobPool &bp,
     o["sourceId"] = s.getSourceId();
     o["tic"]      = s.getTic();
     o["jname"]    = s.getJName();
+    o["sourceIdDr3"] = s.getSourceIdDr3();
+    o["gaiaRelease"] = s.getGaiaRelease();
     // Astrometry
     pD(o, "ra", s.getRa());
     pD(o, "dec", s.getDec());
@@ -1508,6 +1510,8 @@ starFromJson(const QJsonObject &o, BlobReader &br,
     s->setSourceId(rS(o, "sourceId"));
     s->setTic(rS(o, "tic"));
     s->setJName(rS(o, "jname"));
+    s->setSourceIdDr3(rS(o, "sourceIdDr3"));
+    s->setGaiaRelease(rS(o, "gaiaRelease"));
     s->setRa(rD(o, "ra", 0));
     s->setDec(rD(o, "dec", 0));
     s->setPmra(rD(o, "pmra", 0));

@@ -9,7 +9,7 @@
 // orientation, centre and zoom, and features line up from X-ray to radio.
 //
 // On top of the image the widget draws the target reticle, a compass, a scale
-// bar, the cursor position and, optionally, Gaia DR3 sources, fetched for
+// bar, the cursor position and, optionally, Gaia DR4 sources, fetched for
 // whatever part of the sky is in view.
 
 #include "skymap/GaiaFieldQuery.h"

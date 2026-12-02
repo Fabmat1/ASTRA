@@ -88,17 +88,17 @@ signals:
 private:
     bool starNeedsGaiaData(const std::shared_ptr<Star> &star) const;
 
-    // Source-id based query (batched)
+    // Source-id based query (batched): resolves DR3/DR4 ids, then fills the
+    // stars' missing Gaia values.
     QStringList
     sourceIdsOf(const std::vector<std::shared_ptr<Star>> &stars) const;
-    QString sendSourceIdLookup(const QStringList &sourceIds, QString &error);
-    int parseSourceIdResponse(const QString &response,
-                              const std::vector<std::shared_ptr<Star>> &stars,
-                              std::vector<std::shared_ptr<Star>> &modified);
+    int updateFromSourceIds(const std::vector<std::shared_ptr<Star>> &stars,
+                            const QStringList                        &sourceIds,
+                            std::vector<std::shared_ptr<Star>>       &modified,
+                            QString                                  &error);
 
     // Positional cross-match (stars without a Gaia source id), via TAP upload
-    QString buildPositionalQuery() const;
-    // The same crossmatch for the ESA Gaia archive, columns aliased to VizieR's.
+    // to the ESA Gaia archive, columns aliased to VizieR's names.
     QString buildPositionalQueryForGaiaArchive() const;
     QByteArray
     buildPositionVOTable(const std::vector<std::shared_ptr<Star>> &stars) const;
@@ -107,18 +107,41 @@ private:
                             const std::vector<std::shared_ptr<Star>> &posStars,
                             std::vector<std::shared_ptr<Star>>       &modified);
 
-    // Shared
     bool    applyGaiaRow(const std::shared_ptr<Star> &star,
                          const QMap<QString, int>    &colIndex,
                          const QStringList &values, bool setSourceId);
-    QString sendUploadQuery(const QString &adql, const QByteArray &votable,
-                            QString &error);
+    QString sendUploadQuery(const QByteArray &votable, QString &error);
 
     std::vector<std::shared_ptr<Star>> _stars;
     ImportStagingArea                 *_stagingArea = nullptr;
     QString                            _projectId;
     ApplicationController             *_controller;
     QNetworkAccessManager             *_networkManager = nullptr;
+};
+
+// Moves stored stars to the current Gaia release (Gaia::release()): DR3 ids
+// that changed are replaced by their DR4 id (the old one kept in
+// source_id_dr3) and every Gaia astrometry/photometry column is overwritten.
+// Works on the database directly, a narrow UPDATE per star, so it can run
+// over projects that are not open; the open project's stars are re-read in
+// place afterwards.
+class GaiaRefreshTask : public BackgroundTask
+{
+    Q_OBJECT
+public:
+    // projectId empty = every project. pendingOnly = only stars that still
+    // hold pre-DR4 values (gaia_release empty), which is what the automatic
+    // refresh does.
+    GaiaRefreshTask(ApplicationController* controller, const QString& projectId,
+                    bool pendingOnly, QObject* parent = nullptr);
+
+    void execute() override;
+    QString taskName() const override { return "Gaia Refresh"; }
+
+private:
+    ApplicationController* _controller;
+    QString                _projectId;
+    bool                   _pendingOnly;
 };
 
 class SimbadQueryTask : public BackgroundTask

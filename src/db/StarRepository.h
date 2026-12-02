@@ -51,6 +51,20 @@ public:
                              int nFitSpectra);
 
     bool updateStarRow(const QString& projectId, std::shared_ptr<Star> star);
+
+    /// Stars with a source_id whose Gaia columns do not come from
+    /// `release` yet (gaia_release empty), in one project or (empty
+    /// projectId) all of them. Only id, source_id, source_id_dr3,
+    /// gaia_release and the Gaia astrometry/photometry columns are filled.
+    struct GaiaRow {
+        QString projectId;
+        std::shared_ptr<Star> star;
+    };
+    std::vector<GaiaRow> loadGaiaRows(const QString& projectId, bool pendingOnly);
+    /// Writes source_id (+ source_id_norm), source_id_dr3, gaia_release and
+    /// the Gaia astrometry/photometry columns of each star, nothing else, in
+    /// one transaction.
+    bool updateGaiaColumns(const std::vector<std::shared_ptr<Star>>& stars);
     QString findMatchingStarId(const QString& projectId, const QString& sourceId, const QString& alias, const QString& tic, const QString& jname, double ra, double dec, double toleranceArcsec = 2.0);
 
 private:

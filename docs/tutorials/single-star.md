@@ -17,7 +17,7 @@ sections of the [workflow guides](../workflows/sed-spectral.md)).
 ## Step 1: Add the star
 
 1. Open **Stars → Add Star…**
-2. Enter any identifier you have: an alias, a Gaia DR3 source ID, a TIC
+2. Enter any identifier you have: an alias, a Gaia DR4 (or DR3) source ID, a TIC
    number, a J-name, or RA/Dec coordinates.
 3. Click **Resolve**. ASTRA fills in the identifiers, astrometry and Gaia
    photometry, and can also query SIMBAD for bibliography codes. When SIMBAD

@@ -2,6 +2,7 @@
 #include "core/SkyGeometry.h"
 #include "core/Star.h"
 #include "catalog/CdsTapClient.h"
+#include "catalog/GaiaRelease.h"
 #include "catalog/StarResolver.h"
 #include "app/Logger.h"
 
@@ -72,7 +73,7 @@ void AddStarDialog::setupUi()
     _decEdit      = makeNumberEdit(idBox);
 
     _aliasEdit->setPlaceholderText("Free-form alias (e.g. PG 1232-136)");
-    _sourceIdEdit->setPlaceholderText("Gaia DR3 source_id (numeric)");
+    _sourceIdEdit->setPlaceholderText("Gaia DR4 or DR3 source_id (numeric)");
     _ticEdit->setPlaceholderText("TIC ID (numeric)");
     _jnameEdit->setPlaceholderText("Jhhmmss.ss±ddmmss.s");
     _raEdit->setPlaceholderText("RA [deg]");
@@ -80,7 +81,7 @@ void AddStarDialog::setupUi()
 
     idGrid->addWidget(new QLabel("Alias:"),         0, 0);
     idGrid->addWidget(_aliasEdit,                   0, 1, 1, 3);
-    idGrid->addWidget(new QLabel("Gaia DR3 ID:"),   1, 0);
+    idGrid->addWidget(new QLabel("Gaia ID:"),       1, 0);
     idGrid->addWidget(_sourceIdEdit,                1, 1);
     idGrid->addWidget(new QLabel("TIC:"),           1, 2);
     idGrid->addWidget(_ticEdit,                     1, 3);
@@ -98,9 +99,9 @@ void AddStarDialog::setupUi()
         "Use whichever identifiers/coords are filled in to find the star: "
         "SIMBAD (CDS or its CfA mirror) for cross-IDs and coordinates, and "
         "when SIMBAD is unreachable the MAST/NED/Sesame name resolvers, a "
-        "Gaia DR3 cone search and the TIC at MAST. Gaia DR3 astrometry and "
-        "photometry come from VizieR or the ESA Gaia archive. Only empty "
-        "fields are filled in.");
+        "Gaia DR4 cone search and the TIC at MAST. Gaia DR4 astrometry and "
+        "photometry come from the ESA Gaia archive. Only empty fields are "
+        "filled in.");
 
     _bibliographyCheck = new QCheckBox("Query bibliography (SIMBAD)", this);
     _bibliographyCheck->setChecked(true);
@@ -124,7 +125,7 @@ void AddStarDialog::setupUi()
     connect(_resolveBtn, &QPushButton::clicked, this, &AddStarDialog::onResolve);
 
     // --------- Astrometry ---------
-    auto* astroBox = new QGroupBox("Astrometry (Gaia DR3)", this);
+    auto* astroBox = new QGroupBox(QString("Astrometry (%1)").arg(Gaia::label()), this);
     auto* astroGrid = new QGridLayout(astroBox);
     _pmraEdit            = makeNumberEdit(astroBox);
     _ePmraEdit           = makeNumberEdit(astroBox);
@@ -341,7 +342,14 @@ void AddStarDialog::onResolve()
 
     QString simbadQuery;
     if (!gaiaIdField.isEmpty()) {
+        // SIMBAD lists Gaia DR3 ids; a DR4 id that changed is mapped back.
         QString num = digitsOnly(gaiaIdField);
+        if (!num.isEmpty()) {
+            QHash<QString, Gaia::Resolved> res;
+            if (Gaia::resolveIds(_network, {num}, res, CdsTap::Request(30000)).ok()
+                && !res.value(num).dr3.isEmpty())
+                num = res.value(num).dr3;
+        }
         simbadQuery = QString("query id Gaia DR3 %1").arg(num.isEmpty() ? gaiaIdField : num);
     } else if (!ticField.isEmpty()) {
         QString num = digitsOnly(ticField);
@@ -426,43 +434,47 @@ void AddStarDialog::onResolve()
         setDoubleIfEmpty(_decEdit, dec);
     }
 
-    // --- Gaia DR3 source at that position ---------------------------------
+    // --- Gaia DR4 source at that position ---------------------------------
     if (_sourceIdEdit->text().trimmed().isEmpty() && !std::isnan(ra) && !std::isnan(dec)) {
         std::vector<StarResolver::GaiaSource> found;
         const auto o = StarResolver::gaiaCone(_network, ra, dec, matchRadius, found);
         if (o.ok && !found.empty()) {
             const auto& g = found.front();
             _sourceIdEdit->setText(g.sourceId);
-            sources << QString("Gaia DR3 match at %1\" (%2%3)")
+            sources << QString("%4 match at %1\" (%2%3)")
                            .arg(g.sepArcsec, 0, 'f', 2)
                            .arg(o.service)
                            .arg(found.size() > 1
                                     ? QString(", %1 sources within %2\", nearest taken")
                                           .arg(found.size()).arg(matchRadius, 0, 'f', 1)
-                                    : QString());
+                                    : QString())
+                           .arg(Gaia::label());
         } else if (o.ok) {
-            problems << QString("no Gaia DR3 source within %1\"").arg(matchRadius, 0, 'f', 1);
+            problems << QString("no %1 source within %2\"")
+                            .arg(Gaia::label())
+                            .arg(matchRadius, 0, 'f', 1);
         } else {
             problems << QString("Gaia cone search: %1").arg(o.error);
         }
     }
 
-    // --- Gaia DR3 record ---------------------------------------------------
+    // --- Gaia DR4 record ---------------------------------------------------
     QString sourceIdForGaia = digitsOnly(_sourceIdEdit->text().trimmed());
     if (sourceIdForGaia.isEmpty())
         sourceIdForGaia = _sourceIdEdit->text().trimmed();
 
     if (!sourceIdForGaia.isEmpty()) {
-        setStatus("Fetching Gaia DR3...");
+        setStatus(QString("Fetching %1...").arg(Gaia::label()));
         QApplication::processEvents();
         QString gaiaErr, via;
-        LOG_INFO("AddStarDialog",
-            QString("Querying Gaia DR3 for source_id=%1").arg(sourceIdForGaia));
-        if (fetchGaiaDR3(sourceIdForGaia, gaiaErr, via)) {
-            sources << QString("Gaia DR3 (%1)").arg(via);
+        LOG_INFO("AddStarDialog", QString("Querying %1 for source_id=%2")
+                                      .arg(Gaia::label(), sourceIdForGaia));
+        if (fetchGaiaRecord(sourceIdForGaia, gaiaErr, via)) {
+            sources << QString("%1 (%2)").arg(Gaia::label(), via);
         } else {
-            LOG_WARNING("AddStarDialog", QString("Gaia DR3 failed: %1").arg(gaiaErr));
-            problems << QString("Gaia DR3: %1").arg(gaiaErr);
+            LOG_WARNING("AddStarDialog",
+                        QString("%1 failed: %2").arg(Gaia::label(), gaiaErr));
+            problems << QString("%1: %2").arg(Gaia::label(), gaiaErr);
         }
     }
 
@@ -496,98 +508,62 @@ void AddStarDialog::onResolve()
 }
 
 // ------------------------------------------------------------------
-// VizieR / Gaia DR3
+// Gaia DR4
 // ------------------------------------------------------------------
 
-bool AddStarDialog::fetchGaiaDR3(const QString& sourceId, QString& err, QString& via)
+bool AddStarDialog::fetchGaiaRecord(const QString& sourceId, QString& err, QString& via)
 {
-    CdsTap::VizierLookup lookup;
-    lookup.table     = "I/355/gaiadr3";
-    lookup.columns   = {"Source", "RA_ICRS", "DE_ICRS", "pmRA", "pmDE",
-                        "e_pmRA", "e_pmDE", "Plx", "e_Plx",
-                        "Gmag", "BPmag", "RPmag",
-                        "FG", "e_FG", "FBP", "e_FBP", "FRP", "e_FRP",
-                        "pmRApmDEcor", "PlxpmRAcor", "PlxpmDEcor"};
-    lookup.keyColumn = "Source";
-    lookup.keys      = {sourceId};
-
-    const CdsTap::Response resp = CdsTap::lookupVizier(_network, lookup, 30000);
-    if (!resp.ok()) {
-        err = resp.error;
+    CdsTap::Request req(30000);
+    QHash<QString, Gaia::Resolved> resolved;
+    CdsTap::Response r = Gaia::resolveIds(_network, {sourceId}, resolved, req);
+    if (!r.ok()) {
+        err = r.error;
         return false;
     }
-    via = resp.viaGaiaArchive ? QStringLiteral("ESA Gaia archive, VizieR down")
-        : resp.viaAsu         ? QStringLiteral("VizieR ASU, TAP down")
-                              : QStringLiteral("VizieR");
-
-    QString body = QString::fromUtf8(resp.body);
-
-    LOG_DEBUG("AddStarDialog",
-    QString("VizieR response (%1 bytes):\n%2")
-        .arg(body.size()).arg(body.left(1500)));
-
-    QStringList lines = body.split('\n', Qt::SkipEmptyParts);
-    if (lines.size() < 2) {
-        err = "no Gaia DR3 record";
-        LOG_WARNING("AddStarDialog",
-            QString("VizieR returned no row for source_id=%1; body:\n%2")
-                .arg(sourceId).arg(body));
+    const Gaia::Resolved res = resolved.value(Gaia::bareId(sourceId));
+    if (res.dr4.isEmpty()) {
+        err = QStringLiteral("not a Gaia source_id");
         return false;
     }
+    QHash<QString, Gaia::Record> records;
+    r = Gaia::fetchRecords(_network, {res.dr4}, records, req);
+    if (!r.ok()) {
+        err = r.error;
+        return false;
+    }
+    if (!records.contains(res.dr4)) {
+        err = QString("no %1 record").arg(Gaia::label());
+        LOG_WARNING("AddStarDialog", QString("No %1 row for source_id=%2")
+                                         .arg(Gaia::label(), sourceId));
+        return false;
+    }
+    via = QStringLiteral("ESA Gaia archive");
+    const Gaia::Record& g = records.value(res.dr4);
 
-    QStringList headers = lines[0].split(',');
-    QMap<QString, int> idx;
-    for (int i = 0; i < headers.size(); ++i)
-        idx[headers[i].trimmed().toLower().remove('"')] = i;
+    // A DR3 id that changed in DR4 is replaced by the new one; the DR3 id
+    // stays with the star (source_id_dr3).
+    if (res.dr4 != Gaia::bareId(sourceId))
+        _sourceIdEdit->setText(res.dr4);
+    _gaiaDr4Id = res.dr4;
+    _gaiaDr3Id = res.dr3;
 
-    QStringList values = lines[1].split(',');
-
-    auto getD = [&](const QString& col) -> double {
-        int i = idx.value(col.toLower(), -1);
-        if (i < 0 || i >= values.size()) return std::numeric_limits<double>::quiet_NaN();
-        QString s = values[i].trimmed().remove('"');
-        if (s.isEmpty()) return std::numeric_limits<double>::quiet_NaN();
-        bool ok; double v = s.toDouble(&ok);
-        return ok ? v : std::numeric_limits<double>::quiet_NaN();
-    };
-
-    setDoubleIfEmpty(_raEdit,             getD("ra_icrs"));
-    setDoubleIfEmpty(_decEdit,            getD("de_icrs"));
-    setDoubleIfEmpty(_pmraEdit,           getD("pmra"));
-    setDoubleIfEmpty(_pmdecEdit,          getD("pmde"));
-    setDoubleIfEmpty(_ePmraEdit,          getD("e_pmra"));
-    setDoubleIfEmpty(_ePmdecEdit,         getD("e_pmde"));
-    setDoubleIfEmpty(_plxEdit,            getD("plx"));
-    setDoubleIfEmpty(_ePlxEdit,           getD("e_plx"));
-    setDoubleIfEmpty(_gmagEdit,           getD("gmag"));
-    setDoubleIfEmpty(_bpEdit,             getD("bpmag"));
-    setDoubleIfEmpty(_rpEdit,             getD("rpmag"));
-
-    // Gaia's VizieR mirror exposes only fluxes + flux errors. Derive the
-    // magnitude uncertainties: sigma_mag ~ 1.0857 * (sigma_F / F).
-    static constexpr double kPogson = 2.5 / 2.302585092994046; // ~1.0857362
-
-    auto magErrFromFlux = [&](const char* fluxCol, const char* eFluxCol) -> double {
-        double F   = getD(fluxCol);
-        double eF  = getD(eFluxCol);
-        if (std::isnan(F) || std::isnan(eF) || F <= 0.0 || eF <= 0.0)
-            return std::numeric_limits<double>::quiet_NaN();
-        return kPogson * (eF / F);
-    };
-
-    setDoubleIfEmpty(_eGmagEdit, magErrFromFlux("fg",  "e_fg"));
-    setDoubleIfEmpty(_eBpEdit,   magErrFromFlux("fbp", "e_fbp"));
-    setDoubleIfEmpty(_eRpEdit,   magErrFromFlux("frp", "e_frp"));
-    
-    LOG_DEBUG("AddStarDialog",
-    QString("Gaia flux→mag errors: e_G=%1 e_BP=%2 e_RP=%3")
-        .arg(parseDoubleOrNaN(_eGmagEdit))
-        .arg(parseDoubleOrNaN(_eBpEdit))
-        .arg(parseDoubleOrNaN(_eRpEdit)));
-
-    setDoubleIfEmpty(_pmraPmdecCorrEdit,  getD("pmrapmdecor"));
-    setDoubleIfEmpty(_plxPmraCorrEdit,    getD("plxpmracor"));
-    setDoubleIfEmpty(_plxPmdecCorrEdit,   getD("plxpmdecor"));
+    setDoubleIfEmpty(_raEdit,            g.ra);
+    setDoubleIfEmpty(_decEdit,           g.dec);
+    setDoubleIfEmpty(_pmraEdit,          g.pmra);
+    setDoubleIfEmpty(_pmdecEdit,         g.pmdec);
+    setDoubleIfEmpty(_ePmraEdit,         g.ePmra);
+    setDoubleIfEmpty(_ePmdecEdit,        g.ePmdec);
+    setDoubleIfEmpty(_plxEdit,           g.plx);
+    setDoubleIfEmpty(_ePlxEdit,          g.ePlx);
+    setDoubleIfEmpty(_gmagEdit,          g.gmag);
+    setDoubleIfEmpty(_eGmagEdit,         g.eGmag);
+    setDoubleIfEmpty(_bpEdit,            g.bp);
+    setDoubleIfEmpty(_eBpEdit,           g.eBp);
+    setDoubleIfEmpty(_rpEdit,            g.rp);
+    setDoubleIfEmpty(_eRpEdit,           g.eRp);
+    setDoubleIfEmpty(_pmraPmdecCorrEdit, g.pmraPmdecCorr);
+    setDoubleIfEmpty(_plxPmraCorrEdit,   g.plxPmraCorr);
+    setDoubleIfEmpty(_plxPmdecCorrEdit,  g.plxPmdecCorr);
 
     // Derived BP-RP if both ends are present and field empty.
     if (_bpRpEdit->text().trimmed().isEmpty()) {
@@ -596,8 +572,8 @@ bool AddStarDialog::fetchGaiaDR3(const QString& sourceId, QString& err, QString&
         if (!std::isnan(bp) && !std::isnan(rp))
             _bpRpEdit->setText(QString::number(bp - rp, 'g', 8));
     }
-    LOG_INFO("AddStarDialog",
-        QString("VizieR filled fields for source_id=%1").arg(sourceId));
+    LOG_INFO("AddStarDialog", QString("%1 filled fields for source_id=%2")
+                                  .arg(Gaia::label(), res.dr4));
     return true;
 }
 
@@ -615,6 +591,11 @@ std::shared_ptr<Star> AddStarDialog::buildStar() const
     if (!sid.isEmpty()) {
         QString num = digitsOnly(sid);
         star->setSourceId(num.isEmpty() ? sid : num);
+        // Only when the Gaia fields were filled for this very id.
+        if (!_gaiaDr4Id.isEmpty() && star->getSourceId() == _gaiaDr4Id) {
+            star->setSourceIdDr3(_gaiaDr3Id);
+            star->setGaiaRelease(Gaia::release());
+        }
     }
     QString tic = _ticEdit->text().trimmed();
     if (!tic.isEmpty()) {

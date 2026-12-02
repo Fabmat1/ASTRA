@@ -4,6 +4,7 @@
 
 #include "app/Logger.h"
 #include "catalog/CdsTapClient.h"
+#include "catalog/GaiaRelease.h"
 #include "catalog/StarSearchQuery.h"
 #include "core/DelimitedTable.h"
 
@@ -346,7 +347,7 @@ bool positionFromDesignation(const QString &text, double &ra, double &dec,
 }
 
 // ---------------------------------------------------------------------------
-// Gaia DR3 cone
+// Gaia DR4 cone
 // ---------------------------------------------------------------------------
 
 Outcome gaiaCone(QNetworkAccessManager *nam, double ra, double dec,
@@ -354,34 +355,20 @@ Outcome gaiaCone(QNetworkAccessManager *nam, double ra, double dec,
     const double rDeg = radiusArcsec / 3600.0;
     const auto   fmt  = [](double v) { return QString::number(v, 'f', 9); };
 
-    const QString vizier =
-        QString("SELECT Source, RA_ICRS, DE_ICRS, Gmag, "
-                "DISTANCE(POINT('ICRS',RA_ICRS,DE_ICRS),POINT('ICRS',%1,%2)) AS dist "
-                "FROM \"I/355/gaiadr3\" "
-                "WHERE 1=CONTAINS(POINT('ICRS',RA_ICRS,DE_ICRS),CIRCLE('ICRS',%1,%2,%3)) "
-                "ORDER BY dist ASC")
-            .arg(fmt(ra), fmt(dec), fmt(rDeg));
+    // Gaia DR4 is on the ESA archive only (VizieR had no DR4 table at the
+    // release), so there is no mirror to fall back to.
     const QString esa =
         QString("SELECT source_id AS \"Source\", ra AS \"RA_ICRS\", dec AS \"DE_ICRS\", "
                 "phot_g_mean_mag AS \"Gmag\", "
                 "DISTANCE(POINT('ICRS',ra,dec),POINT('ICRS',%1,%2)) AS dist "
-                "FROM gaiadr3.gaia_source "
+                "FROM %4 "
                 "WHERE 1=CONTAINS(POINT('ICRS',ra,dec),CIRCLE('ICRS',%1,%2,%3)) "
                 "ORDER BY dist ASC")
-            .arg(fmt(ra), fmt(dec), fmt(rDeg));
+            .arg(fmt(ra), fmt(dec), fmt(rDeg), Gaia::sourceTable());
 
-    CdsTap::Request req(timeoutMs);
-    CdsTap::Response r = CdsTap::postVizierForm(nam, tapForm(vizier), req);
-    QString service    = QStringLiteral("VizieR");
-    if (!r.ok() && r.unavailable && !r.cancelled) {
-        LOG_WARNING("StarResolver",
-                    QString("VizieR cone unavailable (%1); asking the ESA Gaia archive")
-                        .arg(r.error));
-        req.maxAttempts = 2;
-        r       = CdsTap::postGaiaArchiveForm(nam, tapForm(esa), req);
-        service = QStringLiteral("ESA Gaia archive");
-    }
-    Outcome o = fromResponse(r, service);
+    CdsTap::Request        req(timeoutMs);
+    const CdsTap::Response r = CdsTap::postGaiaArchiveForm(nam, tapForm(esa), req);
+    Outcome o = fromResponse(r, QStringLiteral("ESA Gaia archive"));
     if (!r.ok())
         return o;
 

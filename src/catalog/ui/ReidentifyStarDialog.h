@@ -39,6 +39,7 @@ class ReidentifyStarDialog : public QDialog {
 
     struct Candidate {
         QString sourceId;
+        bool    sourceIdIsDr3 = false;   // from SIMBAD rather than the cone
         QString alias; // optional resolved main id
         double  ra        = kNaN;
         double  dec       = kNaN;
@@ -54,6 +55,7 @@ class ReidentifyStarDialog : public QDialog {
         double bp = kNaN, e_bp = kNaN, rp = kNaN, e_rp = kNaN, bp_rp = kNaN;
         double pmra_pmdec_corr = kNaN, plx_pmra_corr = kNaN,
                plx_pmdec_corr = kNaN;
+        QString dr4Id, dr3Id;   // dr3Id empty for a DR4-only source
         bool   ok             = false;
     };
 
@@ -71,6 +73,7 @@ class ReidentifyStarDialog : public QDialog {
     bool coneSearchGaia(double ra, double dec, double radiusArcsec,
                         std::vector<Candidate> &out, QString &err);
     bool resolveSimbad(const QString &queryStr, ResolvedIds &out, QString &err);
+    // `sourceId` may be a DR3 or a DR4 id; out.dr4Id/dr3Id say which is which.
     bool fetchGaiaFull(const QString &sourceId, GaiaData &out, QString &err);
     bool fetchBibcodes(const QString &sourceId, std::vector<QString> &out,
                        QString &err);

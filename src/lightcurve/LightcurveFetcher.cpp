@@ -276,7 +276,8 @@ LightcurveFetcher::expectedOutputFiles(const QString& gaiaId) const
 //   BlackGEM : MJD_OBS, FNU_OPT, FNUERRTOT_OPT, FILTER               (4 cols)
 //
 // The Gaia column is labelled "MJD" in the Python pipeline, but it is really
-// the epoch-photometry TimeG/TimeBP/TimeRP of Vizier I/355/epphot, i.e. a
+// the Gaia DR4 epoch photometry from the ESA DataLink (g/bp/rp_obs_time; DR3's
+// VizieR I/355/epphot used the same scale), i.e. a
 // barycentric JD in TCB minus 2 455 197.5 - so it is already barycentric and
 // must not be run through the observatory-based MJD->BJD conversion.
 //

@@ -16,6 +16,7 @@
 #include "core/Project.h"
 #include "core/Star.h"
 #include "app/ui/BackgroundTaskManager.h"
+#include "catalog/GaiaRelease.h"
 #include "app/ui/ThemeManager.h"
 #include "app/ui/panels/PanelUtils.h"
 #include "lightcurve/LightcurveFetchService.h"
@@ -771,8 +772,22 @@ void ProjectView::onAddStar()
 
     updateStatusBar(QString("Added star: %1")
         .arg(!star->getAlias().isEmpty() ? star->getAlias()
-             : !star->getSourceId().isEmpty() ? ("Gaia DR3 " + star->getSourceId())
+             : !star->getSourceId().isEmpty() ? Gaia::designation(*star)
              : star->getJName()));
+}
+
+void ProjectView::onRefreshGaia() {
+    if (!_currentProject) return;
+    auto* mgr = _controller->backgroundTaskManager();
+    if (!mgr) return;
+    const auto btn = QMessageBox::question(
+        this, tr("Refresh from %1").arg(Gaia::label()),
+        tr("Overwrite the Gaia ids, astrometry and photometry of all stars in "
+           "this project with %1?").arg(Gaia::label()),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (btn != QMessageBox::Yes) return;
+    mgr->queueTask(new GaiaRefreshTask(_controller, _currentProject->getId(),
+                                       /*pendingOnly=*/false));
 }
 
 void ProjectView::onShareStars() {

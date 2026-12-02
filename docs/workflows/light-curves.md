@@ -86,11 +86,11 @@ followed from survey to survey:
   while one host (CDS, for example) is down. Tiles are cached under
   `cache/hips/` in the data directory (pruned at 1 GB).
 
-**Gaia DR3 sources** marks the Gaia sources in view; markers grow with
+**Gaia DR4 sources** marks the Gaia sources in view; markers grow with
 brightness, and orange ones are within 2.5 mag of the star (bright enough to
 add at least ~10 % of its flux to a blended aperture). Hover a marker for its
 photometry, astrometry and separation; click to pin the details. Positions are
-Gaia's (epoch 2016.0).
+Gaia's (epoch 2017.5).
 
 The TESS **CROWDSAP** (the fraction of flux in the SPOC aperture that comes
 from the star) is shown above the map whenever it is known.

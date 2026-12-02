@@ -35,7 +35,7 @@ import, so you do not need to rename anything.
 3. If any columns are unmapped, the **Map Columns to Star Fields** dialog
    opens: assign each column to a star field or `<Skip>` it.
 4. Under *Additional Queries*, enable
-   *Query Gaia DR3 via VizieR for missing astrometry data* and, if you want
+   *Query Gaia DR4 for missing astrometry data* and, if you want
    literature references, *Query SIMBAD for bibliography codes*. This fills
    in parallaxes, proper motions, and photometry you did not provide.
 5. Check the data preview, then continue.

@@ -404,7 +404,7 @@ void LightcurveFetchService::startSession(Session* s)
         clearReattemptFiles(s);
 
     s->info.state = State::Running;
-    appendNote(s, tr("Fetching %1 for Gaia DR3 %2%3")
+    appendNote(s, tr("Fetching %1 for Gaia DR4 %2%3")
                       .arg(s->opt.sources.join(", "),
                            s->info.gaiaId,
                            s->reattempt ? tr("  (reattempt mode)") : QString()));

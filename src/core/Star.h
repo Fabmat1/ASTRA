@@ -30,11 +30,21 @@ public:
     QString getSourceId() const { return _sourceId; }
     QString getTic() const { return _tic; }
     QString getJName() const { return _jname; }
+    // The Gaia DR3 source_id of a star whose source_id is now a DR4 id
+    // (empty if the star was never matched to DR4). SIMBAD, TIC and the
+    // other catalogues cross-matched to DR3 still name the star this way.
+    QString getSourceIdDr3() const { return _sourceIdDr3; }
+    // Which Gaia release the source_id and Gaia astrometry/photometry come
+    // from: "DR4", "DR3" (no DR4 counterpart), or empty for rows written
+    // before DR4, which hold DR3 values.
+    QString getGaiaRelease() const { return _gaiaRelease; }
 
     void setAlias(const QString& alias) { _alias = alias; }
     void setSourceId(const QString& id) { _sourceId = id; }
     void setTic(const QString& tic) { _tic = tic; }
     void setJName(const QString& jname) { _jname = jname; }
+    void setSourceIdDr3(const QString& id) { _sourceIdDr3 = id; }
+    void setGaiaRelease(const QString& r) { _gaiaRelease = r; }
 
     // Astrometric fields
     double getRa() const { return _ra; }
@@ -555,6 +565,8 @@ private:
     QString _sourceId;
     QString _tic;
     QString _jname;
+    QString _sourceIdDr3;
+    QString _gaiaRelease;
 
     // Astrometric fields
     double _ra;

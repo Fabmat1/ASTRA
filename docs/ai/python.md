@@ -85,7 +85,7 @@ db.sql("SELECT alias, rv_k FROM stars WHERE rv_k > 100")   # any read-only query
 | `projects()` | all projects, with their number of stars |
 | `stars(project=None, columns=None, where=None, params=())` | one row per star; `id` and `project` always come first, `where` is an SQL condition with `?` placeholders |
 | `find(query, project=None, limit=50)` | stars whose id, alias, J-name, Gaia source id or TIC contain `query` (case and spaces ignored) |
-| `star(ident, project=None)` | one `Star` by id, alias, J-name, Gaia source id (`"Gaia DR3 ..."` works) or TIC number; raises `LookupError` when nothing or several stars match |
+| `star(ident, project=None)` | one `Star` by id, alias, J-name, Gaia source id (`"Gaia DR4 ..."` works, and so does the DR3 id of a star whose id changed in DR4) or TIC number; raises `LookupError` when nothing or several stars match |
 | `sql(query, params=())` | the result of any read-only SQL query |
 | `star_columns()` | the names of all star columns |
 | `counts()` | row counts of the main tables |

@@ -39,6 +39,10 @@ public:
     bool deleteProject(const QString& projectId);
     std::shared_ptr<Project> getCurrentProject() const override { return _currentProject; }
     bool saveStarsToProject(std::shared_ptr<Project> project, const std::vector<std::shared_ptr<Star>>& stars);
+    /// Re-reads stars of the open project whose rows were written behind the
+    /// window's back (a background task), in place, and tells the views.
+    /// Main thread only; ids of other projects are ignored.
+    void reloadStarsInPlace(const QString& projectId, const QStringList& starIds);
     bool deleteStarFromProject(std::shared_ptr<Project> project, std::shared_ptr<Star> star);
     bool deleteStarsFromProject(std::shared_ptr<Project> project, const std::vector<std::shared_ptr<Star>>& stars);
     // Spectrum management

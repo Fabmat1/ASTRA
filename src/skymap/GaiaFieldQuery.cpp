@@ -1,5 +1,7 @@
 #include "skymap/GaiaFieldQuery.h"
 
+#include "catalog/GaiaRelease.h"
+
 #include <QHash>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -112,13 +114,14 @@ void GaiaFieldQuery::query(double raDeg, double decDeg, double radiusDeg, int ma
 
     const QString adql = QStringLiteral(
         "SELECT TOP %1 source_id, ra, dec, phot_g_mean_mag, bp_rp, parallax, "
-        "parallax_error, pmra, pmdec, ruwe FROM gaiadr3.gaia_source "
+        "parallax_error, pmra, pmdec, ruwe FROM %5 "
         "WHERE 1 = CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', %2, %3, %4)) "
         "ORDER BY phot_g_mean_mag ASC")
         .arg(maxRows)
         .arg(raDeg, 0, 'f', 8)
         .arg(decDeg, 0, 'f', 8)
-        .arg(radiusDeg, 0, 'f', 6);
+        .arg(radiusDeg, 0, 'f', 6)
+        .arg(Gaia::sourceTable());
 
     QNetworkRequest req{QUrl(QString::fromLatin1(kTapSync))};
     req.setHeader(QNetworkRequest::ContentTypeHeader, "application/x-www-form-urlencoded");

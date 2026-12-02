@@ -216,8 +216,9 @@ class Database:
     def star(self, ident, project=None):
         """The Star for an id, alias, J-name, Gaia source_id or TIC number.
 
-        "Gaia DR3 123..." and "TIC 123..." prefixes are accepted; alias and
-        J-name match ignoring case and spaces. Raises LookupError when nothing
+        "Gaia DR4 123..." (or DR3) and "TIC 123..." prefixes are accepted; a
+        star whose source_id moved to Gaia DR4 is also found by its DR3 id.
+        Alias and J-name match ignoring case and spaces. Raises LookupError when nothing
         or several stars match (the same star in several projects: pass
         `project`, or use the id).
         """
@@ -225,7 +226,7 @@ class Database:
             return ident
         name = str(ident).strip()
         stripped = name
-        for prefix in ("gaia dr3", "gaia edr3", "gaia dr2", "gaia", "tic"):
+        for prefix in ("gaia dr4", "gaia dr3", "gaia edr3", "gaia dr2", "gaia", "tic"):
             if name.lower().startswith(prefix + " "):
                 stripped = name[len(prefix):].strip()
                 break
@@ -236,10 +237,15 @@ class Database:
         if project is not None:
             pcond = " AND s.project_id = ?"
             pargs = [self.project_id(project)]
+        dr3 = ""
+        dr3_args = []
+        if "source_id_dr3" in self.star_columns():
+            dr3 = " OR s.source_id_dr3 IN (?, ?)"
+            dr3_args = [name, stripped]
         tries = [
             ("s.id = ?", [name]),
             ("s.alias = ? COLLATE NOCASE OR s.jname = ? COLLATE NOCASE OR s.source_id IN (?, ?) "
-             "OR s.tic IN (?, ?)", [name, name, name, stripped, name, stripped]),
+             "OR s.tic IN (?, ?)" + dr3, [name, name, name, stripped, name, stripped] + dr3_args),
             ("REPLACE(UPPER(COALESCE(s.alias, '')), ' ', '') = ? OR "
              "REPLACE(UPPER(COALESCE(s.jname, '')), ' ', '') = ?", [compact, compact]),
         ]

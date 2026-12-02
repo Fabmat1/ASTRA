@@ -116,7 +116,7 @@ std::shared_ptr<Star> SpatialStarIndex::findNearest(double ra, double dec,
 static QStringList normaliseCatalogName(const QString& raw)
 {
     static const QStringList kPrefixes = {
-        "GAIA DR3", "GAIA DR2", "GAIA DR1", "GAIA",
+        "GAIA DR4", "GAIA DR3", "GAIA DR2", "GAIA DR1", "GAIA",
         "TYC", "HIP", "HD", "HR", "BD", "CD", "SAO",
         "2MASS", "UCAC", "GSC"
     };
@@ -1150,7 +1150,7 @@ void SpectraImportPage::detectMappingColumns()
     
     _filePathColumnCombo->setCurrentIndex(findColumn({"file", "path", "spectrum", "fits"}));
     _starIdColumnCombo->setCurrentIndex(findColumn({"alias", "name", "star", "object", "target"}));
-    _sourceIdColumnCombo->setCurrentIndex(findColumn({"source_id", "gaia", "dr3"}));
+    _sourceIdColumnCombo->setCurrentIndex(findColumn({"source_id", "gaia", "dr4", "dr3"}));
     _raColumnCombo->setCurrentIndex(findColumn({"ra", "right_asc"}));
     _decColumnCombo->setCurrentIndex(findColumn({"dec", "decl"}));
     _mjdColumnCombo->setCurrentIndex(findColumn({"mjd"}));

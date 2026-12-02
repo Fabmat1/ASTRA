@@ -17,6 +17,7 @@
 #include "core/Project.h"
 #include "app/AppSettings.h"
 #include "app/ui/BackgroundTaskManager.h"
+#include "catalog/GaiaRelease.h"
 #include "lightcurve/LightcurveFetchService.h"
 #include "massfit/MassFitService.h"
 #include "spectra/SpectrumFetchService.h"
@@ -107,6 +108,16 @@ MainWindow::MainWindow(ApplicationController* controller, QWidget *parent)
 
     // Silent check for a newer release on GitHub (deferred so the window is up).
     QTimer::singleShot(0, this, [this] { startupUpdateCheck(); });
+
+    // Stars still holding Gaia DR3 values move to DR4 in the background, from
+    // Gaia::autoRefreshFrom() on. Stars it cannot reach (archive busy) stay
+    // pending and are tried again on the next start.
+    QTimer::singleShot(60000, this, [this] {
+        if (QDate::currentDate() < Gaia::autoRefreshFrom()) return;
+        if (auto* mgr = _controller->backgroundTaskManager())
+            mgr->queueTask(new GaiaRefreshTask(_controller, QString(),
+                                               /*pendingOnly=*/true));
+    });
 }
 
 MainWindow::~MainWindow()
@@ -797,6 +808,11 @@ void MainWindow::updateMenuBarForProjectView(bool projectOpen)
             _fetchSpectraAction->setStatusTip(
                 tr("Search online archives (ESO, LAMOST, SDSS, ...) for "
                    "spectra of the project's stars and import them"));
+            _refreshGaiaAction = _dataMenu->addAction(
+                tr("Refresh from %1").arg(Gaia::label()));
+            _refreshGaiaAction->setStatusTip(
+                tr("Replace the project's Gaia ids, astrometry and photometry "
+                   "with %1").arg(Gaia::label()));
             _dataMenu->addSeparator();
             _exportTableAction = _dataMenu->addAction("&Export Table...");
             _exportTableAction->setStatusTip(
@@ -812,6 +828,8 @@ void MainWindow::updateMenuBarForProjectView(bool projectOpen)
                     this, &MainWindow::onShowSpectrumFetchSessions);
             connect(_exportTableAction, &QAction::triggered, _projectView,
                     &ProjectView::onExportTable);
+            connect(_refreshGaiaAction, &QAction::triggered, _projectView,
+                    &ProjectView::onRefreshGaia);
             connect(_instrumentConfigAction, &QAction::triggered, this, &MainWindow::onShowInstrumentConfig);
 
             QAction* helpAction = _helpMenu->menuAction();
@@ -889,6 +907,7 @@ void MainWindow::updateMenuBarForProjectView(bool projectOpen)
             _dataMenu = nullptr;
             _fetchLightcurvesAction = nullptr;
             _fetchSpectraAction = nullptr;
+            _refreshGaiaAction = nullptr;
             _exportTableAction = nullptr;
             _instrumentConfigAction = nullptr;
         }

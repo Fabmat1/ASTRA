@@ -676,7 +676,8 @@ static const QString& saveStarSql()
 {
     static const QString s = QString(R"(
         INSERT OR REPLACE INTO stars (
-            id, project_id, alias, source_id, source_id_norm, tic, jname,
+            id, project_id, alias, source_id, source_id_norm, source_id_dr3,
+            gaia_release, tic, jname,
             ra, dec, pmra, pmdec, e_pmra, e_pmdec, plx, e_plx,
             pmra_pmdec_corr, plx_pmdec_corr, plx_pmra_corr,
             gmag, e_gmag, bp, e_bp, rp, e_rp, bp_rp,
@@ -724,7 +725,8 @@ static const QString& saveStarSql()
             %1
             bibcodes
         ) VALUES (
-            :id, :project_id, :alias, :source_id, :source_id_norm, :tic, :jname,
+            :id, :project_id, :alias, :source_id, :source_id_norm, :source_id_dr3,
+            :gaia_release, :tic, :jname,
             :ra, :dec, :pmra, :pmdec, :e_pmra, :e_pmdec, :plx, :e_plx,
             :pmra_pmdec_corr, :plx_pmdec_corr, :plx_pmra_corr,
             :gmag, :e_gmag, :bp, :e_bp, :rp, :e_rp, :bp_rp,
@@ -797,6 +799,8 @@ bool StarRepository::saveStar(const QString& projectId, std::shared_ptr<Star> st
     // indexed equality instead of a suffix LIKE.
     query.bindValue(":source_id_norm",
                     StarMatching::normalizeSourceId(star->getSourceId()));
+    query.bindValue(":source_id_dr3", star->getSourceIdDr3());
+    query.bindValue(":gaia_release", star->getGaiaRelease());
     query.bindValue(":tic", star->getTic());
     query.bindValue(":jname", star->getJName());
     
@@ -1102,13 +1106,136 @@ bool StarRepository::updateSpectraCounts(const QString& starId, int nSpectra,
     return true;
 }
 
+namespace {
+// The columns a Gaia query owns, in the order loadGaiaRows/updateGaiaColumns
+// use them.
+const char* const kGaiaDoubleColumns[] = {
+    "ra", "dec", "pmra", "pmdec", "e_pmra", "e_pmdec", "plx", "e_plx",
+    "pmra_pmdec_corr", "plx_pmra_corr", "plx_pmdec_corr",
+    "gmag", "e_gmag", "bp", "e_bp", "rp", "e_rp", "bp_rp"};
+
+double gaiaColumn(const Star& s, int i)
+{
+    switch (i) {
+    case 0: return s.getRa();
+    case 1: return s.getDec();
+    case 2: return s.getPmra();
+    case 3: return s.getPmdec();
+    case 4: return s.getEPmra();
+    case 5: return s.getEPmdec();
+    case 6: return s.getPlx();
+    case 7: return s.getEPlx();
+    case 8: return s.getPmraPmdecCorr();
+    case 9: return s.getPlxPmraCorr();
+    case 10: return s.getPlxPmdecCorr();
+    case 11: return s.getGmag();
+    case 12: return s.getEGmag();
+    case 13: return s.getBp();
+    case 14: return s.getEBp();
+    case 15: return s.getRp();
+    case 16: return s.getERp();
+    default: return s.getBpRp();
+    }
+}
+
+void setGaiaColumn(Star& s, int i, double v)
+{
+    switch (i) {
+    case 0: s.setRa(v); break;
+    case 1: s.setDec(v); break;
+    case 2: s.setPmra(v); break;
+    case 3: s.setPmdec(v); break;
+    case 4: s.setEPmra(v); break;
+    case 5: s.setEPmdec(v); break;
+    case 6: s.setPlx(v); break;
+    case 7: s.setEPlx(v); break;
+    case 8: s.setPmraPmdecCorr(v); break;
+    case 9: s.setPlxPmraCorr(v); break;
+    case 10: s.setPlxPmdecCorr(v); break;
+    case 11: s.setGmag(v); break;
+    case 12: s.setEGmag(v); break;
+    case 13: s.setBp(v); break;
+    case 14: s.setEBp(v); break;
+    case 15: s.setRp(v); break;
+    case 16: s.setERp(v); break;
+    default: s.setBpRp(v); break;
+    }
+}
+constexpr int kGaiaDoubleCount = int(sizeof(kGaiaDoubleColumns) / sizeof(kGaiaDoubleColumns[0]));
+} // namespace
+
+std::vector<StarRepository::GaiaRow> StarRepository::loadGaiaRows(const QString& projectId,
+                                                                  bool pendingOnly)
+{
+    std::vector<GaiaRow> out;
+    QStringList cols{"id", "project_id", "source_id", "source_id_dr3", "gaia_release"};
+    for (const char* c : kGaiaDoubleColumns) cols << QLatin1String(c);
+
+    QStringList where{"COALESCE(TRIM(source_id), '') <> ''"};
+    if (pendingOnly) where << "COALESCE(gaia_release, '') = ''";
+    if (!projectId.isEmpty()) where << "project_id = :pid";
+
+    QSqlQuery q(_db.threadConnection());
+    q.setForwardOnly(true);
+    q.prepare(QString("SELECT %1 FROM stars WHERE %2")
+                  .arg(cols.join(", "), where.join(" AND ")));
+    if (!projectId.isEmpty()) q.bindValue(":pid", projectId);
+    if (!q.exec()) {
+        LOG_ERROR("Stars", QString("loadGaiaRows failed: %1").arg(q.lastError().text()));
+        return out;
+    }
+    while (q.next()) {
+        auto s = std::make_shared<Star>();
+        s->setId(q.value(0).toString());
+        s->setSourceId(q.value(2).toString());
+        s->setSourceIdDr3(q.value(3).toString());
+        s->setGaiaRelease(q.value(4).toString());
+        for (int i = 0; i < kGaiaDoubleCount; ++i)
+            setGaiaColumn(*s, i, SqlValue::toDoubleOrNaN(q, 5 + i));
+        out.push_back({q.value(1).toString(), std::move(s)});
+    }
+    return out;
+}
+
+bool StarRepository::updateGaiaColumns(const std::vector<std::shared_ptr<Star>>& stars)
+{
+    if (stars.empty()) return true;
+    QStringList sets{"source_id = :source_id", "source_id_norm = :source_id_norm",
+                     "source_id_dr3 = :source_id_dr3", "gaia_release = :gaia_release"};
+    for (const char* c : kGaiaDoubleColumns)
+        sets << QString("%1 = :%1").arg(QLatin1String(c));
+
+    QSqlDatabase db = _db.threadConnection();
+    db.transaction();
+    QSqlQuery q(db);
+    q.prepare(QString("UPDATE stars SET %1 WHERE id = :id").arg(sets.join(", ")));
+    for (const auto& s : stars) {
+        q.bindValue(":source_id", s->getSourceId());
+        q.bindValue(":source_id_norm", StarMatching::normalizeSourceId(s->getSourceId()));
+        q.bindValue(":source_id_dr3", s->getSourceIdDr3());
+        q.bindValue(":gaia_release", s->getGaiaRelease());
+        for (int i = 0; i < kGaiaDoubleCount; ++i)
+            q.bindValue(QString(":%1").arg(QLatin1String(kGaiaDoubleColumns[i])),
+                        SqlValue::fromDouble(gaiaColumn(*s, i)));
+        q.bindValue(":id", s->getId());
+        if (!q.exec()) {
+            LOG_ERROR("Stars", QString("updateGaiaColumns failed for %1: %2")
+                                   .arg(s->getId(), q.lastError().text()));
+            db.rollback();
+            return false;
+        }
+    }
+    return db.commit();
+}
+
 // %1 is the generated element abundance assignment list.
 static const QString& updateStarRowSql()
 {
     static const QString s = QString(R"(
         UPDATE stars SET
             alias = :alias, source_id = :source_id,
-            source_id_norm = :source_id_norm, tic = :tic, jname = :jname,
+            source_id_norm = :source_id_norm, source_id_dr3 = :source_id_dr3,
+            gaia_release = :gaia_release, tic = :tic, jname = :jname,
             ra = :ra, dec = :dec, pmra = :pmra, pmdec = :pmdec,
             e_pmra = :e_pmra, e_pmdec = :e_pmdec, plx = :plx, e_plx = :e_plx,
             pmra_pmdec_corr = :pmra_pmdec_corr, plx_pmdec_corr = :plx_pmdec_corr,
@@ -1204,6 +1331,8 @@ bool StarRepository::updateStarRow(const QString& projectId, std::shared_ptr<Sta
     // indexed equality instead of a suffix LIKE.
     query.bindValue(":source_id_norm",
                     StarMatching::normalizeSourceId(star->getSourceId()));
+    query.bindValue(":source_id_dr3", star->getSourceIdDr3());
+    query.bindValue(":gaia_release", star->getGaiaRelease());
     query.bindValue(":tic", star->getTic());
     query.bindValue(":jname", star->getJName());
 
@@ -1385,6 +1514,17 @@ QString StarRepository::findMatchingStarId(const QString& projectId,
             q.prepare(R"(
                 SELECT id FROM stars
                 WHERE project_id = :pid AND source_id_norm = :norm
+                LIMIT 1
+            )");
+            q.bindValue(":pid", projectId);
+            q.bindValue(":norm", norm);
+            if (q.exec() && q.next())
+                return q.value(0).toString();
+
+            // A Gaia DR3 id of a star whose source_id moved to DR4.
+            q.prepare(R"(
+                SELECT id FROM stars
+                WHERE project_id = :pid AND source_id_dr3 = :norm
                 LIMIT 1
             )");
             q.bindValue(":pid", projectId);

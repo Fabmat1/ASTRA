@@ -1,9 +1,9 @@
 #pragma once
 
-// Gaia DR3 sources around a position, for the sky map's source markers.
+// Gaia DR4 sources around a position, for the sky map's source markers.
 //
 // Asynchronous: query() returns at once and finished() fires on the GUI
-// thread. Positions are the catalogue's (epoch J2016.0); at the arcsecond
+// thread. Positions are the catalogue's (epoch J2017.5); at the arcsecond
 // scale of a crowding check the epoch difference to the survey images matters
 // only for high proper-motion stars, which the tooltip makes visible.
 
@@ -22,7 +22,7 @@ namespace SkyMap {
 
 struct GaiaFieldSource {
     qint64 sourceId  = 0;
-    double ra        = 0.0;    // deg, J2016.0
+    double ra        = 0.0;    // deg, J2017.5
     double dec       = 0.0;
     double gmag      = std::numeric_limits<double>::quiet_NaN();
     double bpRp      = std::numeric_limits<double>::quiet_NaN();

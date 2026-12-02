@@ -13,6 +13,7 @@
 #include "db/RemoteBatchRepository.h"
 #include "db/PeriodogramRepository.h"
 #include "db/SpectrumRepository.h"
+#include "db/StarRepository.h"
 #include "core/Instrument.h"
 #include "core/InstrumentMode.h"
 #include <QHash>
@@ -148,6 +149,10 @@ public:
     bool commitTransaction();
     bool rollbackTransaction();
     bool updateStarRow(const QString& projectId, std::shared_ptr<Star> star);
+    /// See StarRepository::loadGaiaRows / updateGaiaColumns.
+    std::vector<StarRepository::GaiaRow> loadGaiaRows(const QString& projectId,
+                                                      bool pendingOnly);
+    bool updateGaiaColumns(const std::vector<std::shared_ptr<Star>>& stars);
     /// Writes only n_spectra / n_fit_spectra for one star. See
     /// StarRepository::updateSpectraCounts.
     bool updateSpectraCounts(const QString& starId, int nSpectra,

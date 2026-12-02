@@ -10,6 +10,7 @@
 // ESA archive, names and TIC to MAST/NED/Sesame.
 
 #include "catalog/CdsTapClient.h"
+#include "catalog/GaiaRelease.h"
 #include "catalog/StarResolver.h"
 
 #include <QCoreApplication>
@@ -210,7 +211,7 @@ static void testLive() {
     CHECK(o.ok);
     CHECK_NEAR(byId.ra, 180.4415537, 1e-5);
 
-    // The ESA archive path on its own, whatever state VizieR is in.
+    // The ESA archive path on its own (DR3 table), whatever state VizieR is in.
     {
         QString sel;
         CHECK(CdsTap::gaiaArchiveSelectList({"Source", "RA_ICRS", "Plx", "Gmag", "e_Gmag",
@@ -227,6 +228,29 @@ static void testLive() {
         std::printf("ESA archive: ok=%d\n%s\n", a.ok(),
                     qPrintable(a.ok() ? QString::fromUtf8(a.body) : a.error));
         CHECK(a.ok() && a.body.contains("0.0029308"));
+    }
+
+    // Gaia DR4 through GaiaRelease: an unchanged id, and a DR3 id that
+    // changed in DR4 (from gaiadr4.dr3_neighbourhood, 2026-12-02).
+    {
+        const QString kChangedDr3 = QStringLiteral("2017158985740636544");
+        const QString kChangedDr4 = QStringLiteral("2017158985743207552");
+        QHash<QString, Gaia::Resolved> res;
+        CdsTap::Response a = Gaia::resolveIds(&nam, {QString::fromLatin1(kGaiaId), kChangedDr3},
+                                              res, CdsTap::Request(120000));
+        std::printf("DR3->DR4: ok=%d %s\n", a.ok(), qPrintable(a.error));
+        CHECK(a.ok());
+        CHECK(res.value(kGaiaId).dr4 == QLatin1String(kGaiaId));
+        CHECK(res.value(kChangedDr3).dr4 == kChangedDr4);
+        CHECK(res.value(kChangedDr3).dr3 == kChangedDr3);
+
+        QHash<QString, Gaia::Record> recs;
+        a = Gaia::fetchRecords(&nam, {QString::fromLatin1(kGaiaId)}, recs,
+                               CdsTap::Request(120000));
+        std::printf("DR4 record: ok=%d %s\n", a.ok(), qPrintable(a.error));
+        CHECK(a.ok() && recs.contains(kGaiaId));
+        CHECK_NEAR(recs.value(kGaiaId).plx, 1.679007, 1e-4);
+        CHECK(std::isfinite(recs.value(kGaiaId).plxBias));
     }
 
     CdsTap::VizierLookup lookup;

@@ -26,6 +26,8 @@ const std::unordered_map<QString, SetterEntry>& setters()
         { "source_id", { StarField::Type::String, [](Star& s, const QVariant& v) { s.setSourceId(v.toString()); } } },
         { "tic", { StarField::Type::String, [](Star& s, const QVariant& v) { s.setTic(v.toString()); } } },
         { "jname", { StarField::Type::String, [](Star& s, const QVariant& v) { s.setJName(v.toString()); } } },
+        { "source_id_dr3", { StarField::Type::String, [](Star& s, const QVariant& v) { s.setSourceIdDr3(v.toString()); } } },
+        { "gaia_release", { StarField::Type::String, [](Star& s, const QVariant& v) { s.setGaiaRelease(v.toString()); } } },
         { "ra", { StarField::Type::Double, [](Star& s, const QVariant& v) { s.setRa(v.toDouble()); } } },
         { "dec", { StarField::Type::Double, [](Star& s, const QVariant& v) { s.setDec(v.toDouble()); } } },
         { "plx", { StarField::Type::Double, [](Star& s, const QVariant& v) { s.setPlx(v.toDouble()); } } },

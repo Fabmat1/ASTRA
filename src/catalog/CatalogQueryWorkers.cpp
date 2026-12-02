@@ -3,6 +3,7 @@
 #include "catalog/CatalogQueryWorkers.h"
 #include "core/Star.h"
 #include "catalog/CdsTapClient.h"
+#include "catalog/GaiaRelease.h"
 
 #include <QNetworkAccessManager>
 #include <QNetworkRequest>
@@ -67,9 +68,10 @@ QString SimbadWorker::generateSimbadScript()
     
     int validStars = 0;
     for (const auto& star : _stars) {
-        QString sourceId = star->getSourceId();
-        if (!sourceId.isEmpty()) {
-            script += QString("query id GAIA DR3 %1\n").arg(sourceId);
+        // SIMBAD knows Gaia sources by their DR3 id.
+        const QString ident = Gaia::simbadIdent(*star);
+        if (!ident.isEmpty()) {
+            script += QString("query id %1\n").arg(ident);
             validStars++;
         } else if (!star->getAlias().isEmpty()) {
             script += QString("query id %1\n").arg(star->getAlias());
@@ -113,7 +115,7 @@ QMap<QString, QStringList> SimbadWorker::parseSimbadResponse(const QString& resp
     for (const QString& line : lines) {
         QString trimmedLine = line.trimmed();
         
-        if (trimmedLine.startsWith("start GAIA DR3 ")) {
+        if (trimmedLine.startsWith("start GAIA DR3 ", Qt::CaseInsensitive)) {
             if (!currentStar.isEmpty() && !currentBibcodes.isEmpty()) {
                 bibcodesMap[currentStar] = currentBibcodes;
             }
@@ -196,18 +198,9 @@ QStringList GaiaWorker::sourceIdsToQuery()
     for (const auto& star : _stars) {
         if (!starNeedsGaiaData(star)) continue;
         
-        QString sourceId = star->getSourceId();
-        if (!sourceId.isEmpty()) {
-            sourceId = sourceId.trimmed();
-            if (sourceId.contains("DR3")) {
-                QRegularExpression re("\\d{10,}");
-                QRegularExpressionMatch match = re.match(sourceId);
-                if (match.hasMatch()) {
-                    sourceId = match.captured(0);
-                }
-            }
+        const QString sourceId = Gaia::bareId(star->getSourceId());
+        if (!sourceId.isEmpty())
             sourceIds << sourceId;
-        }
     }
     
     return sourceIds;
@@ -233,7 +226,7 @@ void GaiaWorker::process()
     emit progress(5, 100, QString("Building query for %1 stars...").arg(starsNeedingData));
     
     CdsTap::VizierLookup lookup;
-    lookup.table     = "I/355/gaiadr3";
+    lookup.table     = Gaia::lookupTable();
     lookup.columns   = {"Source", "RA_ICRS", "DE_ICRS", "pmRA", "pmDE",
                         "e_pmRA", "e_pmDE", "Plx", "e_Plx",
                         "Gmag", "BPmag", "RPmag",
@@ -246,7 +239,7 @@ void GaiaWorker::process()
         return;
     }
     
-    emit progress(10, 100, "Sending query to VizieR TAP...");
+    emit progress(10, 100, QString("Querying %1...").arg(Gaia::label()));
     
     CdsTap::Request tapRequest(300000);
     tapRequest.onProgress = [this](qint64 received, qint64 total) {
@@ -259,7 +252,7 @@ void GaiaWorker::process()
         CdsTap::lookupVizier(_networkManager, lookup, tapRequest);
 
     if (!tapResponse.ok()) {
-        emit error(QString("VizieR error: %1").arg(tapResponse.error));
+        emit error(QString("%1: %2").arg(Gaia::label(), tapResponse.error));
         return;
     }
     
@@ -321,15 +314,7 @@ void GaiaWorker::parseVizierResponse(const QString& response)
         QString sourceId = star->getSourceId();
         if (sourceId.isEmpty()) continue;
         
-        sourceId = sourceId.trimmed();
-        if (sourceId.contains("DR3")) {
-            QRegularExpression re("\\d{10,}");
-            QRegularExpressionMatch match = re.match(sourceId);
-            if (match.hasMatch()) {
-                sourceId = match.captured(0);
-            }
-        }
-        
+        sourceId = Gaia::bareId(sourceId);
         if (!gaiaData.contains(sourceId)) {
             continue;
         }

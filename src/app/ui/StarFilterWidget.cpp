@@ -503,8 +503,9 @@ bool StarFilterProxyModel::matchesStarIdentity(const std::shared_ptr<Star>& star
     const QString jname    = star->getJName();
     const QString tic      = star->getTic();
     const QString sourceId = star->getSourceId();
+    const QString dr3Id    = star->getSourceIdDr3();
 
-    for (const QString& field : {alias, jname, tic, sourceId}) {
+    for (const QString& field : {alias, jname, tic, sourceId, dr3Id}) {
         if (!field.isEmpty() &&
             field.contains(_quickSearchText, Qt::CaseInsensitive))
             return true;
@@ -520,12 +521,14 @@ bool StarFilterProxyModel::matchesStarIdentity(const std::shared_ptr<Star>& star
         }
     }
 
-    // "Gaia DR3 385485619900166400" typed against a bare stored source_id.
+    // "Gaia DR4 385485619900166400" typed against a bare stored source_id,
+    // or the DR3 id of a star whose id changed in DR4.
     if (!sourceId.isEmpty()) {
         const QString normQuery =
             StarMatching::normalizeSourceId(_quickSearchText);
         if (!normQuery.isEmpty() &&
-            StarMatching::normalizeSourceId(sourceId) == normQuery)
+            (StarMatching::normalizeSourceId(sourceId) == normQuery ||
+             (!dr3Id.isEmpty() && dr3Id == normQuery)))
             return true;
     }
 

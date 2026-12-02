@@ -56,14 +56,15 @@ FilterExpression::ColumnResolver resolverFor(const Star& s)
 
 bool textMatches(const Star& s, const QString& q)
 {
-    for (const QString& v : {s.getAlias(), s.getSourceId(), s.getTic(), s.getJName(), s.getId()})
+    for (const QString& v : {s.getAlias(), s.getSourceId(), s.getSourceIdDr3(), s.getTic(),
+                             s.getJName(), s.getId()})
         if (!v.isEmpty() && v.contains(q, Qt::CaseInsensitive)) return true;
-    // Gaia DR3 1234 vs 1234; TIC 5678 vs 5678.
+    // Gaia DR4 1234 vs 1234 (or the DR3 id of a star moved to DR4); TIC 5678 vs 5678.
     static const QRegularExpression digits(QStringLiteral("(\\d{4,})"));
     const auto m = digits.match(q);
     if (m.hasMatch()) {
         const QString d = m.captured(1);
-        if (s.getSourceId() == d || s.getTic() == d) return true;
+        if (s.getSourceId() == d || s.getSourceIdDr3() == d || s.getTic() == d) return true;
     }
     return false;
 }

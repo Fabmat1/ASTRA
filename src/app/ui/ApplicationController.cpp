@@ -275,6 +275,20 @@ bool ApplicationController::massFitActive() const
     return _massFitService && _massFitService->hasActiveRuns();
 }
 
+void ApplicationController::reloadStarsInPlace(const QString& projectId,
+                                               const QStringList& starIds)
+{
+    const auto project = _currentProject;
+    if (!project || project->getId() != projectId || !project->starsLoaded()) return;
+    DataChangeBus& bus = DataChangeBus::instance();
+    for (const QString& id : starIds) {
+        auto star = project->findById(id);
+        QString pid;
+        if (star && _databaseManager->refreshStar(star, &pid) && pid == projectId)
+            bus.postStarChanged(projectId, id);
+    }
+}
+
 #if ASTRA_WITH_SYNC
 void ApplicationController::onSyncApplied(const astra::sync::ApplyResult& result)
 {

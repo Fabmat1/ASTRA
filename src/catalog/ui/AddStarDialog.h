@@ -15,9 +15,9 @@ class Star;
 
 /**
  * Dialog to add a single star to a project. Fields can be filled manually
- * or auto-resolved (StarResolver: SIMBAD, else MAST/NED/Sesame + Gaia DR3
- * cone + MAST TIC) starting from any of: Gaia DR3 source_id, TIC, JName,
- * alias, or RA/Dec.
+ * or auto-resolved (StarResolver: SIMBAD, else MAST/NED/Sesame + Gaia DR4
+ * cone + MAST TIC) starting from any of: Gaia DR4 or DR3 source_id, TIC,
+ * JName, alias, or RA/Dec.
  *
  * Empty numeric fields are stored as NaN on the resulting Star.
  */
@@ -44,7 +44,9 @@ private:
 
     // Synchronous query helpers (use QEventLoop with a timeout).
     // `via` names the service that answered.
-    bool fetchGaiaDR3(const QString& sourceId, QString& err, QString& via);
+    // Fills the Gaia fields from Gaia::release(). `sourceId` may be a DR3 or
+    // a DR4 id; the id field is set to the DR4 one.
+    bool fetchGaiaRecord(const QString& sourceId, QString& err, QString& via);
 
     // Misc helpers
     static double  parseDoubleOrNaN(QLineEdit* le);
@@ -53,6 +55,11 @@ private:
     static QString jnameFromCoords(double raDeg, double decDeg);
     static bool    parseJnameToCoords(const QString& jname, double& raDeg, double& decDeg);
     static QString digitsOnly(const QString& s);
+
+    // The DR4 id the Gaia fields were filled for, and its DR3 id. Used by
+    // buildStar() only while the id field still holds that DR4 id.
+    QString _gaiaDr4Id;
+    QString _gaiaDr3Id;
 
     // Identifier widgets
     QLineEdit *_aliasEdit;

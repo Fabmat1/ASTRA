@@ -1,4 +1,5 @@
 #include "app/ui/panels/SummaryPanel.h"
+#include "catalog/GaiaRelease.h"
 #include "app/ui/panels/PanelUtils.h"
 
 #include "app/ui/ApplicationController.h"
@@ -789,7 +790,7 @@ QWidget* SummaryPanel::createNameHeader()
     // Gaia source ID line
     QString subText;
     if (!_ctx.star->getAlias().isEmpty() && !_ctx.star->getSourceId().isEmpty())
-        subText = QString("Gaia DR3 %1").arg(_ctx.star->getSourceId());
+        subText = Gaia::designation(*_ctx.star);
     if (!_ctx.star->getTic().isEmpty()) {
         if (!subText.isEmpty()) subText += "  ·  ";
         subText += QString("TIC %1").arg(_ctx.star->getTic());

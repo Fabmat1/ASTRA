@@ -2,6 +2,7 @@
 
 #include "catalog/CdsTapClient.h"
 #include "app/Logger.h"
+#include "catalog/GaiaRelease.h"
 
 #include <QDateTime>
 #include <QEventLoop>
@@ -16,6 +17,8 @@
 #include <QTimer>
 #include <QUrl>
 #include <QUrlQuery>
+
+#include <algorithm>
 
 namespace {
 
@@ -178,7 +181,16 @@ struct Attempt {
     // No service answered at all: timeout, connection failure, or an HTTP
     // error without a TAP document (CDS's "Page unavailable" 404).
     bool       transportFailure = false;
+    // HTTP 429: the service is up but has queued too many jobs. Not a dead
+    // host, just a longer wait (Retry-After when the server names one).
+    int        retryAfterMs = 0;
 };
+
+// How long to wait after a 429. The ESA Gaia archive answered most anonymous
+// queries on Gaia DR4 release day (2026-12-02) with "maximum number of jobs
+// allowed per user in the queue (50)", and the same query went through some
+// fifteen seconds later.
+constexpr int kThrottledWaitMs = 15000;
 
 Attempt runAttempt(const QUrl &url,
                    const std::function<QNetworkReply *(const QNetworkRequest &)> &send,
@@ -266,6 +278,9 @@ Attempt runAttempt(const QUrl &url,
     const QByteArray                  body   = reply->readAll();
     const QNetworkReply::NetworkError  netErr = reply->error();
     const QString                      netMsg = reply->errorString();
+    const int httpStatus =
+        reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const QByteArray retryAfter = reply->rawHeader("Retry-After");
     const QVariant target =
         reply->attribute(QNetworkRequest::RedirectionTargetAttribute);
     reply->deleteLater();
@@ -285,6 +300,16 @@ Attempt runAttempt(const QUrl &url,
     }
 
     result.error     = tapMessage.isEmpty() ? netMsg : tapMessage;
+    if (httpStatus == 429) {
+        bool      ok   = false;
+        const int secs = retryAfter.trimmed().toInt(&ok);
+        result.retryAfterMs = ok && secs > 0 ? std::min(secs, 120) * 1000
+                                             : kThrottledWaitMs;
+        result.retryable    = true;
+        if (tapMessage.isEmpty())
+            result.error = QStringLiteral("too many queued requests (HTTP 429)");
+        return result;
+    }
     result.retryable = shouldRetry(tapMessage, mirrors);
     // A 4xx/5xx without a TAP document means the front end is answering for
     // a service that is not there.
@@ -387,7 +412,7 @@ CdsTap::Response postWithFailoverTo(
                         .arg(url, a.error));
 
         if (attempt + 1 < maxAttempts)
-            waitMs(backoffMs(attempt), req.cancel);
+            waitMs(std::max(backoffMs(attempt), a.retryAfterMs), req.cancel);
 
         if (req.cancel && req.cancel->load()) {
             response.cancelled = true;
@@ -616,9 +641,12 @@ Response postGaiaArchiveMultipart(QNetworkAccessManager                     *nam
 
 namespace {
 
-// VizieR I/355/gaiadr3 column -> gaiadr3.gaia_source expression, with %1
-// standing for the table prefix. VizieR's magnitude errors include the
-// band's zero-point error (Riello et al. 2021, table 5).
+// VizieR Gaia column -> gaia_source expression, with %1 standing for the
+// table prefix. The names are those of VizieR's I/355/gaiadr3, which callers
+// were written against; gaiadr4.gaia_source keeps the DR3 column names. The
+// magnitude errors follow VizieR in adding the band's zero-point error, with
+// the DR3 values (Riello et al. 2021, table 5) until DR4's are wired in.
+// PlxBias (tentative_parallax_bias) exists from DR4 on.
 const QHash<QString, QString> &gaiaArchiveColumns() {
     static const QHash<QString, QString> kMap = [] {
         auto magErr = [](const char *band, const char *zp) {
@@ -654,6 +682,7 @@ const QHash<QString, QString> &gaiaArchiveColumns() {
             {"pmrapmdecor", "%1pmra_pmdec_corr"},
             {"plxpmracor", "%1parallax_pmra_corr"},
             {"plxpmdecor", "%1parallax_pmdec_corr"},
+            {"plxbias", "%1tentative_parallax_bias"},
         };
         m.insert("e_gmag", magErr("g", "0.0027553202"));
         m.insert("e_bpmag", magErr("bp", "0.0027901700"));
@@ -838,6 +867,63 @@ bool asuTsvToCsv(const QByteArray &tsv, const QStringList &columns,
     return true;
 }
 
+namespace {
+
+// `lookup` against Gaia::sourceTable() on the ESA archive, a thousand ids per
+// query, with the same CSV out as the VizieR path (header = lookup.columns).
+Response lookupGaiaArchive(QNetworkAccessManager *nam, const VizierLookup &lookup,
+                           const Request &req) {
+    Response response;
+    QString  select;
+    if (lookup.keyColumn.compare(QStringLiteral("Source"), Qt::CaseInsensitive) != 0
+        || !gaiaArchiveSelectList(lookup.columns, QString(), select)) {
+        response.error = QString("no %1 mapping for %2 by %3")
+                             .arg(Gaia::sourceTable(), lookup.columns.join(','),
+                                  lookup.keyColumn);
+        return response;
+    }
+
+    QByteArray body = lookup.columns.join(',').toUtf8() + '\n';
+    int        rows = 0;
+    for (int i = 0; i < lookup.keys.size(); i += 1000) {
+        const QStringList chunk = lookup.keys.mid(i, 1000);
+        QUrlQuery         form;
+        form.addQueryItem(QStringLiteral("REQUEST"), QStringLiteral("doQuery"));
+        form.addQueryItem(QStringLiteral("LANG"), QStringLiteral("ADQL"));
+        form.addQueryItem(QStringLiteral("FORMAT"), QStringLiteral("csv"));
+        form.addQueryItem(QStringLiteral("QUERY"),
+                          QString("SELECT %1 FROM %2 WHERE source_id IN (%3)")
+                              .arg(select, Gaia::sourceTable(), chunk.join(',')));
+        const Response r = postGaiaArchiveForm(nam, form, req);
+        response.attempts += r.attempts;
+        response.url = r.url;
+        if (!r.ok()) {
+            response.error       = r.error;
+            response.cancelled   = r.cancelled;
+            response.unavailable = r.unavailable;
+            return response;
+        }
+        // The header is the aliases, i.e. `columns` in order.
+        const QList<QByteArray> lines = r.body.split('\n');
+        for (int l = 1; l < lines.size(); ++l) {
+            const QByteArray line = lines[l].trimmed();
+            if (!line.isEmpty()) {
+                body += line + '\n';
+                ++rows;
+            }
+        }
+    }
+    LOG_DEBUG("CdsTap", QString("%1: %2 row(s) for %3 id(s)")
+                            .arg(Gaia::sourceTable())
+                            .arg(rows)
+                            .arg(lookup.keys.size()));
+    response.body           = body;
+    response.viaGaiaArchive = true;
+    return response;
+}
+
+}   // namespace
+
 Response lookupVizier(QNetworkAccessManager *nam, const VizierLookup &lookup,
                       const Request &req) {
     Response response;
@@ -852,6 +938,11 @@ Response lookupVizier(QNetworkAccessManager *nam, const VizierLookup &lookup,
             return response;
         }
     }
+
+    // Gaia DR4 lives on the ESA archive only (VizieR had no DR4 table at the
+    // release), so there is no mirror to fall back to.
+    if (lookup.table.compare(Gaia::lookupTable(), Qt::CaseInsensitive) == 0)
+        return lookupGaiaArchive(nam, lookup, req);
 
     const QString where =
         lookup.keys.size() == 1

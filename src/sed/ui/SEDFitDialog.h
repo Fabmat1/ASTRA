@@ -153,8 +153,8 @@ private:
     QDoubleSpinBox* _distErrSpin  = nullptr;
     QToolButton*    _distCorrectBtn = nullptr;
 
-    // Query Gaia DR3 and apply the Lindegren (2021) parallax zero-point
-    // correction + El-Badry (2021) error inflation to the fixed distance.
+    // Fix the distance to the Gaia DR4 parallax minus its
+    // tentative_parallax_bias.
     void applyGaiaDistanceCorrection();
 
     QTableWidget* _paramTableWidget = nullptr;

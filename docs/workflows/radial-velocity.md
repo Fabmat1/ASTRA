@@ -28,7 +28,7 @@ from the header and can be overridden.
 Rows are matched to stars in one of three ways, chosen with the drop-down next
 to the identifier column:
 
-- **Gaia Source ID** - exact match, with or without the `Gaia DR3` prefix.
+- **Gaia Source ID** - exact match, with or without the `Gaia DR4` prefix (a DR3 id also matches a star whose id changed in DR4).
 - **Alias/Name** - matched after normalisation, so `* alf Lac`, `Alf Lac` and
   `HD   1185` find the same star as `alf Lac` and `HD 1185`.
 - **Coordinates (RA + Dec)** - a cone search around each row's position, using

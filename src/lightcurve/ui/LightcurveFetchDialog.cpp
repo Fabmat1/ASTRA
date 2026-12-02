@@ -1,4 +1,5 @@
 #include "lightcurve/ui/LightcurveFetchDialog.h"
+#include "catalog/GaiaRelease.h"
 #include "app/ui/ApplicationController.h"
 #include "db/DatabaseManager.h"
 #include "lightcurve/ui/ImportLightcurve.h"
@@ -383,9 +384,9 @@ QWidget* LightcurveFetchDialog::buildFetchTab()
     auto* hdr = new QLabel;
     hdr->setWordWrap(true);
     hdr->setText(tr("Fetch public light curves for "
-                    "<b>Gaia DR3 %1</b> via the bundled "
+                    "<b>%1</b> via the bundled "
                     "<i>lightcurvequery</i> Python tool.")
-                 .arg(_star->getSourceId().toHtmlEscaped()));
+                 .arg(Gaia::designation(*_star).toHtmlEscaped()));
     root->addWidget(hdr);
 
     auto* srcBox = new QGroupBox(tr("Sources"));
@@ -2025,8 +2026,8 @@ QWidget* LightcurveFetchDialog::buildPreviewsTab()
     connect(_prevPreviewBtn, &QPushButton::clicked, this, [this]{ stepPreview(-1); });
     connect(_nextPreviewBtn, &QPushButton::clicked, this, [this]{ stepPreview(+1); });
 
-    _skyGaiaCheck = new QCheckBox(tr("Gaia DR3 sources"));
-    _skyGaiaCheck->setToolTip(tr("Mark Gaia DR3 sources in view. Orange: within %1 mag of "
+    _skyGaiaCheck = new QCheckBox(tr("Gaia DR4 sources"));
+    _skyGaiaCheck->setToolTip(tr("Mark Gaia DR4 sources in view. Orange: within %1 mag of "
                                  "the star, so bright enough to matter in a blended "
                                  "aperture. Hover a marker for its data.").arg(2.5, 0, 'f', 1));
 

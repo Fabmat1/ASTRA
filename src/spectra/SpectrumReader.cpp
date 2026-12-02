@@ -437,9 +437,9 @@ SpectrumMetadata DefaultFitsSpectrumReader::readMetadata(const QString& filepath
     readPipelineFrame(fptr, metadata);
 
     // Check for Gaia source ID in header
-    auto sourceId = findStringHeader(fptr, {"GAIA_ID", "GAIAID", "SOURCE_ID", "SOURCEID", "GAIA_DR3"});
+    auto sourceId = findStringHeader(fptr, {"GAIA_ID", "GAIAID", "SOURCE_ID", "SOURCEID", "GAIA_DR4", "GAIA_DR3"});
     if (!metadata.sourceId.has_value() && metadata.objectName.has_value()) {
-        // Gaia DR2/DR3 source ids are long integer runs; ignore short numeric
+        // Gaia source ids (any release) are long integer runs; ignore short numeric
         // tokens.
         static const QRegularExpression gaiaRe(R"((\d{10,19}))");
         auto m = gaiaRe.match(metadata.objectName.value());

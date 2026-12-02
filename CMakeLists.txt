@@ -366,6 +366,7 @@ set(ASTRA_CORE_SOURCES
     # catalog
     src/catalog/CatalogQueryWorkers.cpp
     src/catalog/CdsTapClient.cpp
+    src/catalog/GaiaRelease.cpp
     src/catalog/CrossRefResolver.cpp
     src/catalog/StarResolver.cpp
 
@@ -542,6 +543,7 @@ set(ASTRA_CORE_HEADERS
     # catalog
     src/catalog/CatalogQueryWorkers.h
     src/catalog/CdsTapClient.h
+    src/catalog/GaiaRelease.h
     src/catalog/CrossRefResolver.h
     src/catalog/StarResolver.h
     src/catalog/StarMatching.h
@@ -1806,6 +1808,7 @@ if(BUILD_TESTING)
             tests/unit/rv/rv_error_mc.cpp
             tests/unit/rv/rv_table_guess.cpp
             tests/unit/db/delete_star.cpp
+            tests/unit/db/gaia_columns.cpp
             tests/unit/db/periodogram_store.cpp
             tests/unit/fitting/grid_edge_limits.cpp
             tests/unit/db/copy_stars.cpp
@@ -1818,6 +1821,7 @@ if(BUILD_TESTING)
             tests/unit/remote/batch_service.cpp
             tests/unit/remote/ssh_auth_broker.cpp
             tests/unit/catalog/vizier_asu.cpp
+            tests/unit/catalog/gaia_release.cpp
             tests/unit/sed/grid_broker.cpp
             tests/unit/fitting/user_fit_defaults.cpp
             tests/unit/fitting/adopted_fit.cpp

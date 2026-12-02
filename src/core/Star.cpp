@@ -208,6 +208,8 @@ const std::unordered_map<QString, Star::FieldGetter>& Star::getFieldMap()
         { "source_id",    [](const Star* s) { return QVariant(s->getSourceId()); } },
         { "tic",          [](const Star* s) { return QVariant(s->getTic());      } },
         { "jname",        [](const Star* s) { return QVariant(s->getJName());    } },
+        { "source_id_dr3", [](const Star* s) { return QVariant(s->getSourceIdDr3()); } },
+        { "gaia_release", [](const Star* s) { return QVariant(s->getGaiaRelease()); } },
 
         // ── Astrometry ──────────────────────────────────────────────────────
         { "ra",           [](const Star* s) { return dblVar(s->getRa());   } },

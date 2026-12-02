@@ -14,7 +14,7 @@ Finish.
 
 1. **General Information** - pick a FITS or CSV/ASCII table of stars, set
    delimiter/comment/header options, map unrecognized columns to star fields,
-   and optionally query Gaia DR3 (VizieR) for missing astrometry and SIMBAD
+   and optionally query Gaia DR4 for missing astrometry and SIMBAD
    for bibliography codes.
 2. **Import Spectra** - associate spectrum files with the imported stars,
    either by scanning FITS files (matched by position, name, or source ID
@@ -43,9 +43,26 @@ A summary box reports everything that was imported.
 ## Adding and fixing single stars
 
 - **Stars → Add Star…** - add one star by any identifier and resolve it
-  (SIMBAD, or MAST/NED/Sesame + Gaia DR3 + TIC when SIMBAD is down).
+  (SIMBAD, or MAST/NED/Sesame + Gaia DR4 + TIC when SIMBAD is down).
 - **Re-identify Star** - re-point a star at a different nearby Gaia source if
   the initial cross-match was wrong.
+
+## Gaia DR4
+
+ASTRA queries Gaia DR4 (released 2026-12-02) on the ESA Gaia archive. About
+1.6% of Gaia DR3 sources have a new source_id in DR4. For those stars ASTRA
+stores the DR4 id as the source ID and keeps the old one in the *Gaia DR3 ID*
+column, and the *Gaia Release* column says which release a star's Gaia values
+come from. Searching, imports and SIMBAD lookups also work with the DR3 id.
+
+- **Data → Refresh from Gaia DR4** moves the open project's stars to DR4: new
+  ids where they changed, and DR4 astrometry and photometry. Existing
+  coordinates are kept.
+- From 2026-12-09 on, ASTRA does this for every star that still holds DR3
+  values, in the background, about a minute after it starts. Stars the archive
+  could not answer for are tried again on the next start.
+- Stars with no DR4 counterpart keep their DR3 values and are marked *DR3*.
+
 
 ## Filtering and columns
 

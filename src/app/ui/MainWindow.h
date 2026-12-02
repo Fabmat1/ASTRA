@@ -137,6 +137,7 @@ private:
     // Data menu actions
     QAction* _fetchLightcurvesAction = nullptr;
     QAction* _fetchSpectraAction = nullptr;
+    QAction* _refreshGaiaAction = nullptr;
 
     QAction* _instrumentConfigAction = nullptr;
     InstrumentConfigView* _instrumentConfigView = nullptr;
