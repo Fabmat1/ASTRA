@@ -21,13 +21,11 @@
     implemented.
 -->
 
-## Unreleased
+## v0.12.0 (2026-12-02)
 
 ### Added
-- **Astrometric orbits from Gaia DR4.** Star Detail > Astrometric Orbit fetches a star's Gaia DR4 epoch astrometry from the ESA archive (or imports a VOTable), shows every transit on the sky as its along-scan constraint, and searches it for orbits with an MCMC that finds every plausible period and gives each one a probability.
-  - The sky plot shows the photocentre orbit with the node and apsides lines, posterior orbits and 2-D positions with their error ellipses and correlations, next to along-scan residuals, the period search and tables of visits and transits.
-  - Solutions give period, eccentricity, semi-major axis, inclination, angles, parallax, proper motion and the mass function with errors, the companion mass if it is dark, and a significance against a single star.
-  - Agents can do the same with fetch_astrometry, get_astrometry, run_astrometry_mcmc and related tools, and the Python package reads it with `s.astrometry()` and `s.astrometry_fits()`.
+- Gaia DR4 replaces DR3 for star lookups, Gaia data and the sky map; stars keep their DR3 id where it changed.
+- Astrometric orbits: Star Detail > Astrometric Orbit fetches a star's Gaia DR4 epoch astrometry and finds its possible orbits with an MCMC.
 
 ## v0.11.1 (2026-11-30)
 
