@@ -9,6 +9,7 @@
 #include "app/DataChangeBus.h"
 #include "astrometry/AstrometryFit.h"
 #include "astrometry/AstrometryService.h"
+#include "astrometry/JointRvFit.h"
 #include "core/Star.h"
 #include "db/AstrometryRepository.h"
 #include "db/DatabaseManager.h"
@@ -30,8 +31,9 @@ namespace {
 
 QJsonValue strOrNull(const QString& s) { return s.isEmpty() ? QJsonValue() : QJsonValue(s); }
 
-void postChanged(const QString& pid, const QString& starId)
+void postChanged(AiHost* host, const QString& pid, const QString& starId)
 {
+    if (auto s = host->star(starId)) as::syncStarSummary(*host->db(), *s);
     DataChangeBus::instance().postStarDataChanged(pid, starId, QStringLiteral("astrometry"));
 }
 
@@ -40,7 +42,7 @@ QJsonObject estimateJson(const as::Estimate& e, const QString& unit)
     QJsonObject o{{QStringLiteral("value"), num(e.median)},
                   {QStringLiteral("error_up"), num(e.errUp())},
                   {QStringLiteral("error_down"), num(e.errDown())},
-                  {QStringLiteral("max_posterior"), num(e.best)}};
+                  {QStringLiteral("representative"), num(e.best)}};
     if (!unit.isEmpty()) o.insert(QStringLiteral("unit"), unit);
     return o;
 }
@@ -71,6 +73,21 @@ QJsonObject astrometryFitJson(const as::AstrometryFitRecord& f)
         vals.insert(q, estimateJson(it->second, as::quantityUnit(q)));
     }
     o.insert(QStringLiteral("values"), vals);
+    o.insert(QStringLiteral("method"), f.method);
+    if (as::isJointRecord(f)) {
+        QJsonObject jv;
+        for (const auto& [name, e] : as::jointQuantitiesOf(f))
+            if (std::isfinite(e.median)) jv.insert(name, estimateJson(e, as::jointQuantityUnit(name)));
+        o.insert(QStringLiteral("rv_values"), jv);
+        const QJsonObject j = f.results.value(QStringLiteral("rv_joint")).toObject();
+        o.insert(QStringLiteral("rv_fit_id"), j.value(QStringLiteral("rv_fit_id")));
+        o.insert(QStringLiteral("created_rv_fit_id"), j.value(QStringLiteral("created_rv_fit_id")));
+        o.insert(QStringLiteral("n_rv"), j.value(QStringLiteral("n_rv")));
+        o.insert(QStringLiteral("astrometric_p_value"), j.value(QStringLiteral("astro_p_value")));
+        o.insert(QStringLiteral("rv_rms_kms"), j.value(QStringLiteral("rv_rms")));
+        o.insert(QStringLiteral("k_max_kms"), j.value(QStringLiteral("k_max")));
+        o.insert(QStringLiteral("k_at_bound"), j.value(QStringLiteral("k_at_bound")));
+    }
     return o;
 }
 
@@ -275,7 +292,7 @@ void registerAstrometryTools(AiRuntime& rt)
                     call->fail(QStringLiteral("Saving the epoch astrometry failed"));
                     return;
                 }
-                postChanged(pid, starId);
+                postChanged(host, pid, starId);
                 call->finish(ToolResult::json(QJsonObject{
                     {QStringLiteral("source_id"), ea.sourceId},
                     {QStringLiteral("release"), ea.release},
@@ -326,7 +343,7 @@ void registerAstrometryTools(AiRuntime& rt)
             auto& repo = host->db()->astrometry();
             if (auto old = repo.epochsForStar(s->getId())) as::keepExclusions(*old, ea);
             if (!repo.saveEpochs(s->getId(), ea)) throw ToolError(QStringLiteral("Saving failed"));
-            postChanged(pid, s->getId());
+            postChanged(host, pid, s->getId());
             return ToolResult::json(QJsonObject{{QStringLiteral("source_id"), sid},
                                                 {QStringLiteral("n_transits"), static_cast<int>(ea.transits.size())},
                                                 {QStringLiteral("n_active"), ea.activeCount()}});
@@ -369,7 +386,7 @@ void registerAstrometryTools(AiRuntime& rt)
                 }
             if (found == 0) throw ToolError(QStringLiteral("None of the transit ids belongs to this star"));
             if (changed && !repo.saveEpochs(s->getId(), *ea)) throw ToolError(QStringLiteral("Saving failed"));
-            if (changed) postChanged(pid, s->getId());
+            if (changed) postChanged(host, pid, s->getId());
             return ToolResult::json(QJsonObject{{QStringLiteral("changed"), changed},
                                                 {QStringLiteral("not_found"), static_cast<int>(ids.size()) - found},
                                                 {QStringLiteral("n_active"), ea->activeCount()}});
@@ -435,7 +452,7 @@ void registerAstrometryTools(AiRuntime& rt)
             }
             if (!found) throw ToolError(QStringLiteral("No astrometric fit %1 on this star").arg(fitId));
             if (!repo.setBest(s->getId(), fitId)) throw ToolError(QStringLiteral("Saving failed"));
-            postChanged(pid, s->getId());
+            postChanged(host, pid, s->getId());
             const QString changeId = rtp->audit()->recordChange(
                 QStringLiteral("best_astrometry_fit"), c.tool(),
                 QJsonObject{{QStringLiteral("star_id"), s->getId()}, {QStringLiteral("fit_id"), strOrNull(prev)}},
@@ -455,7 +472,8 @@ void registerAstrometryTools(AiRuntime& rt)
         t.group = QStringLiteral("astrometry");
         t.description = QStringLiteral(
             "Permanently deletes one astrometric orbit solution (fit_id) or a whole run (run_id) "
-            "of a star. Needs the user's approval unless ASTRA is in auto mode.");
+            "of a star, with the RV fits a joint RV + astrometry fit added for them. Needs the user's "
+            "approval unless ASTRA is in auto mode.");
         t.inputSchema = Schema()
             .str(QStringLiteral("star_id"), QStringLiteral("Star id"), true)
             .str(QStringLiteral("fit_id"), QStringLiteral("Fit id"))
@@ -469,14 +487,19 @@ void registerAstrometryTools(AiRuntime& rt)
             if (fitId.isEmpty() == runId.isEmpty()) throw ToolError(QStringLiteral("Pass either fit_id or run_id"));
             auto& repo = host->db()->astrometry();
             QJsonArray gone;
+            std::vector<as::AstrometryFitRecord> deleted;
             for (const auto& f : repo.fitsForStar(s->getId()))
                 if (f.id == fitId || (!runId.isEmpty() && f.runId == runId)) {
                     if (!repo.deleteFit(f.id)) throw ToolError(QStringLiteral("Deleting %1 failed").arg(f.id));
                     gone.append(f.id);
+                    deleted.push_back(f);
                 }
             if (gone.isEmpty()) throw ToolError(QStringLiteral("Nothing matched on this star"));
-            postChanged(pid, s->getId());
-            return ToolResult::json(QJsonObject{{QStringLiteral("deleted"), gone}});
+            // The RV fits a joint fit added go with it.
+            const int nRv = as::deleteJointRvFits(*host->db(), pid, s, deleted);
+            postChanged(host, pid, s->getId());
+            return ToolResult::json(QJsonObject{{QStringLiteral("deleted"), gone},
+                                                {QStringLiteral("deleted_rv_fits"), nRv}});
         });
         return t;
     });
@@ -489,7 +512,7 @@ void registerAstrometryTools(AiRuntime& rt)
         if (!s) throw ToolError(QStringLiteral("The star no longer exists."));
         if (!host->db()->astrometry().setBest(s->getId(), before.value(QStringLiteral("fit_id")).toString()))
             throw ToolError(QStringLiteral("Could not restore the adopted astrometric fit"));
-        postChanged(pid, s->getId());
+        postChanged(host, pid, s->getId());
         return 1;
     });
 }

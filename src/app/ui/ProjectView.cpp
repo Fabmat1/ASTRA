@@ -28,6 +28,7 @@
 #include "app/ui/ProjectPlotDialog.h"
 #include "rv/ui/RVDetectabilityDialog.h"
 #include "evolution/ui/TrackBulkDialog.h"
+#include "astrometry/ui/AstrometryBulkDialog.h"
 #include "fitting/ui/SpectraFitDialog.h"
 
 #include <QAction>
@@ -985,6 +986,21 @@ void ProjectView::onFitEvolutionaryTracks()
         getFilteredStars(), getSelectedStars(), this);
     dlg->setAttribute(Qt::WA_DeleteOnClose);
     connect(dlg, &astra::evolution::ui::TrackBulkDialog::trackFitsStored, this,
+            [this] { _tableModel->refresh(); });
+    dlg->show();
+}
+
+void ProjectView::onCalculateAstrometricSolutions()
+{
+    if (!_currentProject || !_controller) {
+        QMessageBox::warning(this, "No Project", "Please open a project first.");
+        return;
+    }
+    auto* dlg = new astra::astrometry::ui::AstrometryBulkDialog(
+        _controller->databaseManager(), _currentProject->getId(),
+        _currentProject->getAllStars(), getFilteredStars(), getSelectedStars(), this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    connect(dlg, &astra::astrometry::ui::AstrometryBulkDialog::solutionsStored, this,
             [this] { _tableModel->refresh(); });
     dlg->show();
 }

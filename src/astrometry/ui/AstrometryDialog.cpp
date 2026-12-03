@@ -141,6 +141,7 @@ AstrometryDialog::AstrometryDialog(std::shared_ptr<Star> star, DatabaseManager* 
     : QDialog(parent), _star(std::move(star)), _dbm(dbm), _projectId(projectId)
 {
     setupUi();
+    if (const double m1 = _star->getSedMass1(); std::isfinite(m1) && m1 > 0) _m1->setValue(m1);
     reload();
 }
 
@@ -274,11 +275,41 @@ QWidget* AstrometryDialog::buildLeft()
     _maxSolutions->setRange(1, 20);
     _maxSolutions->setValue(5);
     form->addRow(tr("Max. solutions"), _maxSolutions);
+    _rvWeight = new QDoubleSpinBox;
+    _rvWeight->setRange(0.01, 100.0);
+    _rvWeight->setDecimals(2);
+    _rvWeight->setValue(1.0);
+    _rvWeight->setToolTip(tr("Weight w of the radial velocities in a joint fit: ln L = ln L_astrometry + "
+                             "w ln L_RV. 1 is the plain joint likelihood; each data set fits its own "
+                             "jitter, which already balances the two."));
+    form->addRow(tr("RV weight"), _rvWeight);
+    _kMaxFactor = new QDoubleSpinBox;
+    _kMaxFactor->setRange(0.5, 100.0);
+    _kMaxFactor->setDecimals(1);
+    _kMaxFactor->setSingleStep(0.5);
+    _kMaxFactor->setValue(1.5);
+    _kMaxFactor->setPrefix(tr("K ≤ "));
+    _kMaxFactor->setSuffix(tr(" × RV span"));
+    _kMaxFactor->setToolTip(tr("Bound on the RV semi-amplitudes in a joint fit, as in the RV χ² landscape: "
+                               "K₁ and K₂ at most this many times the span of the measured velocities, γ "
+                               "within that amplitude of them. Keeps sparse RVs from being fitted with a "
+                               "spike of huge amplitude between the points. Each solution's bound is "
+                               "never below twice the K its astrometric orbit implies for a dark "
+                               "companion. Raise it when the RVs cover only a small part of the orbit "
+                               "near a velocity extreme."));
+    form->addRow(tr("RV amplitude"), _kMaxFactor);
     auto* runRow = new QHBoxLayout;
     _runButton = new QPushButton(tr("Find orbits"));
     _cancelButton = new QPushButton(tr("Cancel"));
     _cancelButton->setEnabled(false);
+    _rvButton = new QPushButton(tr("Fit with RVs"));
+    _rvButton->setToolTip(tr("Search the epoch astrometry and the star's radial velocities together (SB1, "
+                             "or SB2 with companion points): shared P, e, T_p; K and ω from the RVs; "
+                             "inclination, node and photocentre size from the astrometry. No RV orbit is "
+                             "needed; the best RV fit, if any, is tried as a candidate. Gives the true "
+                             "companion mass (SB2: both dynamical masses)."));
     runRow->addWidget(_runButton);
+    runRow->addWidget(_rvButton);
     runRow->addWidget(_cancelButton);
     form->addRow(runRow);
     _progress = new QProgressBar;
@@ -288,6 +319,7 @@ QWidget* AstrometryDialog::buildLeft()
     _status->setWordWrap(true);
     form->addRow(_status);
     connect(_runButton, &QPushButton::clicked, this, &AstrometryDialog::runMcmc);
+    connect(_rvButton, &QPushButton::clicked, this, &AstrometryDialog::runJointRv);
     connect(_cancelButton, &QPushButton::clicked, this, &AstrometryDialog::cancelRun);
     v->addWidget(fitBox);
 
@@ -331,7 +363,9 @@ QWidget* AstrometryDialog::buildLeft()
     pv->addLayout(m1Row);
     connect(_m1, &QDoubleSpinBox::valueChanged, this, &AstrometryDialog::fillParameters);
     _params = new QTableWidget(0, 5);
-    _params->setHorizontalHeaderLabels({tr("Parameter"), tr("Median"), tr("+1σ"), tr("−1σ"), tr("Max. post.")});
+    _params->setHorizontalHeaderLabels({tr("Parameter"), tr("Median"), tr("+1σ"), tr("−1σ"), tr("Orbit shown")});
+    _params->horizontalHeaderItem(4)->setToolTip(
+        tr("The representative orbit: the posterior draw closest to the medians. The plots draw it."));
     _params->verticalHeader()->setVisible(false);
     _params->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     _params->horizontalHeader()->setStretchLastSection(true);
@@ -426,6 +460,11 @@ QWidget* AstrometryDialog::buildRight()
     _pgram->setProperty("astra.plot", QStringLiteral("astrometry_period_search"));
     _tabs->addTab(_pgram, tr("Period search"));
 
+    _rvPlot = new QCustomPlot;
+    _rvPlot->setInteractions(QCP::iRangeDrag | QCP::iRangeZoom);
+    _rvPlot->setProperty("astra.plot", QStringLiteral("astrometry_rv"));
+    _tabs->addTab(_rvPlot, tr("Radial velocity"));
+
     _visits = new QTableWidget(0, 10);
     _visits->setHorizontalHeaderLabels({tr("Epoch [yr]"), tr("Transits"), tr("Δα* [mas]"), tr("σ(Δα*)"),
                                         tr("Δδ [mas]"), tr("σ(Δδ)"), tr("ρ"), tr("Scan spread [°]"),
@@ -496,6 +535,7 @@ void AstrometryDialog::updateDataInfo()
     }
     _fetchButton->setEnabled(!_busy && !sid.isEmpty());
     _runButton->setEnabled(!_busy && _epochs && _epochs->activeCount() > kNumLin + 3);
+    _rvButton->setEnabled(_runButton->isEnabled());
 }
 
 void AstrometryDialog::fetchFromGaia()
@@ -593,6 +633,7 @@ void AstrometryDialog::onTransitToggled(int index, bool active)
 
 void AstrometryDialog::notifyChanged()
 {
+    syncStarSummary(*_dbm, *_star);
     DataChangeBus::instance().postStarDataChanged(_projectId, _star->getId(), QStringLiteral("astrometry"));
     emit astrometryChanged();
 }
@@ -688,6 +729,105 @@ void AstrometryDialog::runMcmc()
     watcher->setFuture(QtConcurrent::run([data, cfg, progress] { return runAstrometryMcmc(data, cfg, progress.get()); }));
 }
 
+void AstrometryDialog::runJointRv()
+{
+    if (!_epochs || _busy) return;
+    const RvInputs rv = rvInputsFor(*_star);
+    if (!rv.error.isEmpty()) {
+        QMessageBox::information(this, tr("Fit with RVs"), rv.error);
+        return;
+    }
+    JointConfig cfg;
+    cfg.search = true;
+    cfg.periodMin = _pMin->value();
+    cfg.periodMax = _pMax->value();
+    cfg.maxSolutions = _maxSolutions->value();
+    cfg.rvWeight = _rvWeight->value();
+    cfg.kMaxFactor = _kMaxFactor->value();
+    cfg.eccMax = _eMax->value();
+    cfg.fitJitter = _fitJitter->isChecked();
+    const Effort& eff = kEfforts[std::clamp(_effort->currentIndex(), 0, 2)];
+    cfg.nWalkers = eff.walkers;
+    cfg.nBurn = eff.burn + eff.burn / 3;
+    cfg.nSteps = eff.steps + eff.steps / 3;
+    cfg.m1 = _m1->value();
+    cfg.m1Err = std::abs(_m1->value() - rv.m1) < 1e-9 ? rv.m1Err : 0.0;
+    cfg.seed = static_cast<quint64>(QDateTime::currentMSecsSinceEpoch());
+    const ModelData data = ModelData::from(*_epochs);
+    auto progress = std::make_shared<McmcProgress>();
+    _progressState = progress;
+    _cancel.reset();
+    if (cfg.periodMax <= cfg.periodMin) {
+        QMessageBox::warning(this, tr("Fit with RVs"), tr("The period range is empty."));
+        return;
+    }
+    const QString what = rv.data.nSecondary() > 0
+                             ? tr("Searching %1 transits and %2 radial velocities (SB2, %3 of the companion) …")
+                                   .arg(data.size()).arg(rv.data.size()).arg(rv.data.nSecondary())
+                             : tr("Searching %1 transits and %2 radial velocities …").arg(data.size()).arg(rv.data.size());
+    setBusy(true, what);
+    _poll->start();
+    const QString starId = _star->getId();
+    const QString rvFitId = rv.rvFitId;
+    auto* watcher = new QFutureWatcher<JointResult>(this);
+    connect(watcher, &QFutureWatcher<JointResult>::finished, this, [this, watcher, starId, rvFitId] {
+        watcher->deleteLater();
+        const JointResult r = watcher->result();
+        _progressState.reset();
+        setBusy(false);
+        if (r.cancelled) {
+            _status->setText(tr("Cancelled."));
+            return;
+        }
+        if (!r.ok) {
+            _status->setText(r.error);
+            QMessageBox::warning(this, tr("Fit with RVs"), r.error);
+            return;
+        }
+        auto recs = recordsFromJointResult(r, starId, rvFitId);
+        const AstrometryFitRecord& rec = recs.front();
+        // Adopt a significant joint fit unless a different orbit is adopted.
+        bool blocked = false;
+        for (const auto& f : _fits)
+            if (f.isBest) {
+                const double p = f.value("period");
+                blocked = !std::isfinite(p) || std::abs(p - rec.bestShape().period) > 0.05 * p;
+            }
+        const bool adopt = !blocked && rec.deltaBic > 10.0;
+        // Each solution's RV orbit also becomes an RV fit on the RV curve; the
+        // adopted one is the best RV fit if the star has none yet.
+        const QStringList rvFits = addJointRvFits(*_dbm, _projectId, _star, recs, adopt);
+        if (!_dbm->astrometry().saveFits(recs)) {
+            QMessageBox::warning(this, tr("Fit with RVs"), tr("Saving the solutions failed; see the log."));
+            return;
+        }
+        if (adopt) _dbm->astrometry().setBest(starId, rec.id);
+        const auto jq = jointQuantitiesOf(rec);
+        _status->setText(tr("%1 solution(s). Most probable: P = %2 d (%3 %), i = %4°, %5 (p = %6), "
+                            "ω_ast − ω_RV = %7°.")
+                             .arg(recs.size())
+                             .arg(fmtVal(rec.value("period"), rec.q.at("period").errUp()))
+                             .arg(100.0 * rec.probability, 0, 'f', 1)
+                             .arg(fmtVal(rec.value("inc"), rec.q.at("inc").errUp()))
+                             .arg(significanceText(rec))
+                             .arg(r.modes.front().astroPValue, 0, 'g', 2)
+                             .arg(fmtVal(jq.at("delta_omega").median, jq.at("delta_omega").errUp())) +
+                         (rvFits.isEmpty() ? QString()
+                                           : tr(" %n RV fit(s) added to the RV curve.", nullptr, rvFits.size())));
+        notifyChanged();
+        reload();
+        for (int row = 0; row < _solutions->rowCount(); ++row)
+            if (_solutions->item(row, 0)->data(Qt::UserRole).toString() == rec.id) {
+                _solutions->selectRow(row);
+                break;
+            }
+        _tabs->setCurrentWidget(_rvPlot);
+    });
+    watcher->setFuture(QtConcurrent::run([data, rv, cfg, progress] {
+        return runJointRvAstrometry(data, rv.data, rv.start, cfg, progress.get());
+    }));
+}
+
 // ── Solutions ────────────────────────────────────────────────────────────────
 
 void AstrometryDialog::fillSolutions()
@@ -700,8 +840,12 @@ void AstrometryDialog::fillSolutions()
     for (const AstrometryFitRecord& f : _fits) {
         const int row = _solutions->rowCount();
         _solutions->insertRow(row);
-        auto* first = item(f.createdAt.toLocalTime().toString(QStringLiteral("MM-dd HH:mm")), false);
+        const bool joint = isJointRecord(f);
+        auto* first = item(f.createdAt.toLocalTime().toString(QStringLiteral("MM-dd HH:mm"))
+                               + (joint ? tr(" RV+astrom.") : QString()),
+                           false);
         first->setData(Qt::UserRole, f.id);
+        if (joint) first->setToolTip(tr("Joint fit of the astrometry and the radial velocities"));
         _solutions->setItem(row, 0, first);
         _solutions->setItem(row, 1, item(QString::number(f.rank)));
         auto e = [&](const char* q) { return f.q.count(q) ? f.q.at(q) : Estimate{kNaN, kNaN, kNaN, kNaN}; };
@@ -710,7 +854,8 @@ void AstrometryDialog::fillSolutions()
         _solutions->setItem(row, 3, item(fmtVal(e("ecc").median, 0.5 * (e("ecc").hi - e("ecc").lo))));
         _solutions->setItem(row, 4, item(fmtVal(e("a0").median, 0.5 * (e("a0").hi - e("a0").lo))));
         _solutions->setItem(row, 5, item(fmtVal(e("inc").median, 0.5 * (e("inc").hi - e("inc").lo))));
-        _solutions->setItem(row, 6, item(QString::number(100.0 * f.probability, 'f', 1) + QStringLiteral(" %")));
+        _solutions->setItem(row, 6, item(joint ? tr("joint")
+                                               : QString::number(100.0 * f.probability, 'f', 1) + QStringLiteral(" %")));
         auto* bic = item(QString::number(f.deltaBic, 'f', 1));
         bic->setToolTip(significanceText(f));
         if (f.deltaBic < 10) bic->setForeground(QColor(f.deltaBic < 0 ? "#c0392b" : "#d68910"));
@@ -727,6 +872,13 @@ void AstrometryDialog::fillSolutions()
     if (selectRow >= 0) _solutions->selectRow(selectRow);
     _adoptButton->setEnabled(selectRow >= 0);
     _deleteButton->setEnabled(selectRow >= 0);
+    updateAdoptButton();
+}
+
+void AstrometryDialog::updateAdoptButton()
+{
+    const AstrometryFitRecord* f = selectedFit();
+    _adoptButton->setText(f && f->isBest ? tr("Un-adopt") : tr("Adopt"));
 }
 
 const AstrometryFitRecord* AstrometryDialog::selectedFit() const
@@ -743,6 +895,7 @@ void AstrometryDialog::onSolutionSelected()
 {
     _adoptButton->setEnabled(selectedFit() != nullptr);
     _deleteButton->setEnabled(selectedFit() != nullptr);
+    updateAdoptButton();
     redraw();
 }
 
@@ -763,11 +916,19 @@ void AstrometryDialog::deleteSelectedRun()
     const QString runId = f->runId;
     int n = 0;
     for (const auto& g : _fits) n += g.runId == runId;
-    if (QMessageBox::question(this, tr("Delete run"),
-                              tr("Delete this run and its %n solution(s)?", nullptr, n)) != QMessageBox::Yes)
-        return;
+    std::vector<AstrometryFitRecord> run;
+    int nRv = 0;
     for (const auto& g : _fits)
-        if (g.runId == runId) _dbm->astrometry().deleteFit(g.id);
+        if (g.runId == runId) {
+            run.push_back(g);
+            nRv += !g.results.value("rv_joint").toObject().value("created_rv_fit_id").toString().isEmpty();
+        }
+    const QString question = nRv > 0 ? tr("Delete this run, its %1 solution(s) and the %2 RV fit(s) it added?")
+                                           .arg(n).arg(nRv)
+                                     : tr("Delete this run and its %n solution(s)?", nullptr, n);
+    if (QMessageBox::question(this, tr("Delete run"), question) != QMessageBox::Yes) return;
+    for (const auto& g : run) _dbm->astrometry().deleteFit(g.id);
+    deleteJointRvFits(*_dbm, _projectId, _star, run);
     notifyChanged();
     reload();
 }
@@ -779,6 +940,7 @@ void AstrometryDialog::redraw()
     drawSky();
     drawResiduals();
     drawPeriodogram();
+    drawRv();
     fillParameters();
     fillVisits();
     fillTransits();
@@ -1097,6 +1259,16 @@ void AstrometryDialog::drawPeriodogram()
     }
     const QJsonObject pg = fit->results.value("periodogram").toObject();
     const QJsonArray P = pg.value("period").toArray(), C = pg.value("delta_chi2").toArray();
+    if (P.isEmpty()) {
+        auto* t = new QCPItemText(p);
+        t->position->setType(QCPItemPosition::ptAxisRectRatio);
+        t->position->setCoords(0.5, 0.5);
+        t->setText(isJointRecord(*fit) ? tr("A joint RV fit starts from the RV period: no period search")
+                                       : tr("No period search stored for this solution"));
+        t->setColor(PanelUtils::plotAnnotationColor());
+        p->replot();
+        return;
+    }
     QVector<double> xs, ys;
     for (int i = 0; i < P.size() && i < C.size(); ++i) {
         xs << P.at(i).toDouble();
@@ -1128,6 +1300,100 @@ void AstrometryDialog::drawPeriodogram()
         t->setText(QStringLiteral(" #%1: %2 d (%3 %)").arg(f.rank).arg(fmtVal(per)).arg(100 * f.probability, 0, 'f', 1));
         t->setColor(sel ? PanelUtils::fitCurveColor() : PanelUtils::plotTextColor());
     }
+    p->replot();
+}
+
+void AstrometryDialog::drawRv()
+{
+    QCustomPlot* p = _rvPlot;
+    p->clearPlottables();
+    p->clearItems();
+    PanelUtils::stylePlot(p);
+    auto message = [&](const QString& text) {
+        auto* t = new QCPItemText(p);
+        t->position->setType(QCPItemPosition::ptAxisRectRatio);
+        t->position->setCoords(0.5, 0.5);
+        t->setText(text);
+        t->setColor(PanelUtils::plotAnnotationColor());
+        p->replot();
+    };
+    const AstrometryFitRecord* fit = selectedFit();
+    if (!fit || !isJointRecord(*fit)) {
+        message(tr("Select a joint RV + astrometry solution (Fit with RV orbit) to see its RV curve"));
+        return;
+    }
+    const RvInputs rv = rvInputsFor(*_star);
+    const auto rb = jointRvBest(*fit);
+    const KeplerShape s = fit->bestShape();
+    if (rv.data.size() == 0 || !(s.period > 0) || !std::isfinite(rb[rvK])) {
+        message(tr("The star's radial velocities are not available"));
+        return;
+    }
+    auto phaseOf = [&](double t) {
+        const double ph = (t - s.tPeri) / s.period;
+        return ph - std::floor(ph);
+    };
+    const double w = rb[rvOmega] * M_PI / 180.0;
+    const bool sb2 = std::isfinite(rb[rvK2]) && rv.data.nSecondary() > 0;
+    // Unit orbit cos(ν+ω) + e cos ω; the companion moves with −K₂.
+    auto unit = [&](double ph) {
+        const double E = eccentricAnomaly(2 * M_PI * ph, s.ecc);
+        const double nu = 2 * std::atan2(std::sqrt(1 + s.ecc) * std::sin(E / 2), std::sqrt(1 - s.ecc) * std::cos(E / 2));
+        return std::cos(nu + w) + s.ecc * std::cos(w);
+    };
+    const double jit = std::isfinite(rb[rvJit]) ? rb[rvJit] : 0.0;
+    for (int comp = 1; comp <= (sb2 ? 2 : 1); ++comp) {
+        // Points twice (phase and phase + 1) so the curve reads across periastron.
+        QVector<double> x, y, e;
+        for (int k = 0; k < rv.data.size(); ++k) {
+            if ((rv.data.comp[k] >= 2) != (comp == 2)) continue;
+            for (int c = 0; c < 2; ++c) {
+                x << phaseOf(rv.data.tDay[k]) + c;
+                y << rv.data.v[k];
+                e << std::hypot(rv.data.err[k], jit);
+            }
+        }
+        const QColor col = PanelUtils::lcColor(comp - 1);
+        auto* g = new QCPGraph(p->xAxis, p->yAxis);
+        g->setData(x, y);
+        g->setLineStyle(QCPGraph::lsNone);
+        g->setScatterStyle(QCPScatterStyle(comp == 1 ? QCPScatterStyle::ssCircle : QCPScatterStyle::ssSquare, col, 5));
+        auto* bars = new QCPErrorBars(p->xAxis, p->yAxis);
+        bars->setDataPlottable(g);
+        bars->setData(e);
+        bars->setPen(QPen(col, 1.0));
+        // The representative orbit.
+        const double amp = comp == 1 ? rb[rvK] : -rb[rvK2];
+        QVector<double> mx, my;
+        for (int i = 0; i <= 800; ++i) {
+            const double ph = 2.0 * i / 800;
+            mx << ph;
+            my << rb[rvGamma] + amp * unit(ph - std::floor(ph));
+        }
+        auto* m = new QCPGraph(p->xAxis, p->yAxis);
+        m->setData(mx, my, true);
+        m->setPen(QPen(comp == 1 ? PanelUtils::fitCurveColor() : col.darker(130), 1.6,
+                       comp == 1 ? Qt::SolidLine : Qt::DashLine));
+    }
+    p->xAxis->setLabel(tr("Orbital phase (0 = periastron)"));
+    p->yAxis->setLabel(tr("Radial velocity [km/s]"));
+    p->xAxis->setRange(0, 2);
+    p->yAxis->rescale();
+    const QCPRange yr = p->yAxis->range();
+    p->yAxis->setRange(yr.lower - 0.08 * yr.size(), yr.upper + 0.08 * yr.size());
+    auto* t = new QCPItemText(p);
+    t->position->setType(QCPItemPosition::ptAxisRectRatio);
+    t->position->setCoords(0.01, 0.02);
+    t->setPositionAlignment(Qt::AlignLeft | Qt::AlignTop);
+    QString label = tr("P = %1 d, e = %2\nK₁ = %3 km/s, ω = %4°, γ = %5 km/s")
+                        .arg(fmtVal(s.period))
+                        .arg(s.ecc, 0, 'f', 3)
+                        .arg(rb[rvK], 0, 'f', 2)
+                        .arg(rb[rvOmega], 0, 'f', 1)
+                        .arg(rb[rvGamma], 0, 'f', 2);
+    if (sb2) label += tr(", K₂ = %1 km/s (dashed)").arg(rb[rvK2], 0, 'f', 2);
+    t->setText(label);
+    t->setColor(PanelUtils::plotTextColor());
     p->replot();
 }
 
@@ -1168,15 +1434,65 @@ void AstrometryDialog::fillParameters()
         const double best = darkCompanionMass(fit->q.at("mass_function").best, m1);
         add(tr("M₂ if dark [M☉]"), pct(0.5), pct(0.8413) - pct(0.5), pct(0.5) - pct(0.1587), best);
     }
+    if (isJointRecord(*fit)) {
+        const auto jq = jointQuantitiesOf(*fit);
+        for (const QString& q : jointQuantities()) {
+            const auto it = jq.find(q);
+            if (it == jq.end() || !std::isfinite(it->second.median)) continue;
+            if (q == QLatin1String("m2")) continue;   // recomputed below with the M₁ shown
+            const Estimate& e = it->second;
+            const QString unit = jointQuantityUnit(q);
+            add(jointQuantityLabel(q) + (unit.isEmpty() ? QString() : QStringLiteral(" [%1]").arg(unit)),
+                e.median, e.errUp(), e.errDown(), e.best);
+        }
+        // SB1: M₂ from the RV mass function and the astrometric inclination
+        // (an SB2 has both dynamical masses above).
+        const bool isSb2 = jq.count("k2") && std::isfinite(jq.at("k2").median);
+        const QJsonArray rvd = fit->results.value("rv_joint").toObject().value("rv_draws").toArray();
+        const auto dr = fit->draws();
+        std::vector<double> mt;
+        for (size_t i = 0; !isSb2 && i < dr.size() && i < static_cast<size_t>(rvd.size()); ++i) {
+            const double K = rvd.at(static_cast<int>(i)).toArray().at(rvK).toDouble();
+            mt.push_back(companionMassFromRv(K, dr[i][dP], dr[i][dE], derivedQuantities(dr[i]).at("inc"), m1));
+        }
+        mt.erase(std::remove_if(mt.begin(), mt.end(), [](double v) { return !std::isfinite(v); }), mt.end());
+        if (!mt.empty()) {
+            std::sort(mt.begin(), mt.end());
+            auto pct = [&](double q) { return mt[static_cast<size_t>(q * (mt.size() - 1))]; };
+            const auto rb = jointRvBest(*fit);
+            const double best = companionMassFromRv(rb[rvK], fit->bestShape().period, fit->bestShape().ecc,
+                                                    fit->q.at("inc").best, m1);
+            add(tr("M₂ (RV + astrometric i) [M☉]"), pct(0.5), pct(0.8413) - pct(0.5), pct(0.5) - pct(0.1587),
+                best);
+        }
+    }
     const int row = _params->rowCount();
     _params->insertRow(row);
     _params->setItem(row, 0, item(tr("Verdict"), false));
-    auto* v = item(QStringLiteral("%1 (ΔBIC %2, χ² %3 / %4 transits)")
-                       .arg(significanceText(*fit))
-                       .arg(fit->deltaBic, 0, 'f', 1)
-                       .arg(fit->chi2, 0, 'f', 1)
-                       .arg(fit->nUsed),
-                   false);
+    QString verdict = QStringLiteral("%1 (ΔBIC %2, χ² %3 / %4 transits)")
+                          .arg(significanceText(*fit))
+                          .arg(fit->deltaBic, 0, 'f', 1)
+                          .arg(fit->chi2, 0, 'f', 1)
+                          .arg(fit->nUsed);
+    if (isJointRecord(*fit)) {
+        const QJsonObject j = fit->results.value("rv_joint").toObject();
+        verdict += tr("; astrometric orbit at the RV orbit: p = %1; %2 RVs, rms %3 km/s")
+                       .arg(j.value("astro_p_value").toDouble(), 0, 'g', 2)
+                       .arg(j.value("n_rv").toInt())
+                       .arg(j.value("rv_rms").toDouble(), 0, 'f', 2);
+        const auto jq = jointQuantitiesOf(*fit);
+        if (jq.count("delta_omega")) {
+            const Estimate& dw = jq.at("delta_omega");
+            const double sig = std::max(0.5 * (dw.hi - dw.lo), 1e-9);
+            if (std::abs(dw.median) > 3 * sig + 5)
+                verdict += tr("; ω of the astrometric and RV orbits disagree: not the same orbit?");
+        }
+        if (j.value("k_at_bound").toBool())
+            verdict += tr("; K runs into its bound (%1 km/s): the RVs do not constrain the amplitude")
+                           .arg(j.value("k_max").toDouble(), 0, 'f', 1);
+    }
+    auto* v = item(verdict, false);
+    v->setToolTip(verdict);
     _params->setItem(row, 1, v);
     _params->setSpan(row, 1, 1, 4);
 }

@@ -217,6 +217,7 @@ QString starBlock(const QString& column)
         {QStringLiteral("gal_"), QStringLiteral("@gal")},
         {QStringLiteral("comp_"), QStringLiteral("@comp")},
         {QStringLiteral("trk_"), QStringLiteral("@trk")},
+        {QStringLiteral("astrom_"), QStringLiteral("@astrom")},
     };
     const QString c = column.startsWith(QLatin1String("e_")) ? column.mid(2) : column;
     for (const auto& [prefix, cell] : blocks)

@@ -183,6 +183,13 @@ QString unitFor(const QString& k)
         {"gal_jz", "kpc km/s"},
     };
     if (auto it = exact.find(k); it != exact.end()) return *it;
+    if (k.startsWith(QLatin1String("astrom_"))) {
+        // From the quantity table: astrom_<key>, astrom_e_<key>[_up|_down].
+        for (int q = 0; q < astra::astrom::QtyCount; ++q)
+            if (k == astra::astrom::starValueColumn(q) || k.startsWith(astra::astrom::starErrorColumn(q)))
+                return QString::fromUtf8(astra::astrom::info(q).fieldUnit);
+        return {};
+    }
     auto base = k;
     for (const char* p : {"e_", "rv_e_", "phot_e_", "sed_e_", "gal_e_", "trk_e_"}) {
         if (base.startsWith(QLatin1String(p))) {
@@ -234,6 +241,9 @@ QString readOnlyReason(const QString& k)
     if (k.startsWith(QLatin1String("trk_")))
         return QStringLiteral("Taken from the adopted evolutionary-track fit; run or adopt another "
                               "track fit instead.");
+    if (k.startsWith(QLatin1String("astrom_")))
+        return QStringLiteral("Taken from the star's epoch astrometry and adopted astrometric orbit; "
+                              "fetch astrometry or adopt another astrometric fit instead.");
     if (k == QLatin1String("tess_crowdsap"))
         return QStringLiteral("Taken from the TESS light-curve headers when they are fetched.");
     return {};
@@ -288,6 +298,7 @@ StarFieldRegistry::StarFieldRegistry()
             f.category = k.startsWith(QLatin1String("abund_")) || k.startsWith(QLatin1String("e_abund_"))
                              ? QStringLiteral("Abundances")
                          : k.startsWith(QLatin1String("trk_")) ? QStringLiteral("Evolution")
+                         : k.startsWith(QLatin1String("astrom_")) ? QStringLiteral("Astrometric Orbit")
                                                                : QStringLiteral("Other");
         }
         f.unit = unitFor(k);
@@ -298,11 +309,12 @@ StarFieldRegistry::StarFieldRegistry()
             else f.note = why;
         } else {
             static const QStringList trkText = {"trk_family", "trk_plane", "trk_fit_id",
-                                                "trk_bounded", "trk_inputs"};
+                                                "trk_bounded", "trk_inputs", "astrom_fit_id"};
             static const QStringList trkBool = {"trk_stale", "trk_in_region"};
             f.type = trkText.contains(k)                    ? StarField::Type::String
                    : trkBool.contains(k)                    ? StarField::Type::Bool
                    : k.endsWith(QLatin1String("_limit"))    ? StarField::Type::Int
+                   : k == QLatin1String("astrom_n_transits") ? StarField::Type::Int
                                                             : StarField::Type::Double;
             f.note = readOnlyReason(k);
             if (f.note.isEmpty()) f.note = QStringLiteral("Derived; cannot be set directly.");

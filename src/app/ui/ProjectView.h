@@ -235,6 +235,7 @@ public:
     void onReloadMetrics();
     void onComputeGalacticKinematics();
     void onFitEvolutionaryTracks();
+    void onCalculateAstrometricSolutions();
     void onRVDetectability();
     void onShowDetailWindow();
     void onConfigureColumns();

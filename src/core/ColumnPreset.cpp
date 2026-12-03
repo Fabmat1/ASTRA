@@ -1,6 +1,7 @@
 #include "core/ColumnPreset.h"
 #include "fitting/ElementAbundances.h"
 #include "core/StarTrackSummary.h"
+#include "core/StarAstrometrySummary.h"
 #include <QSettings>
 #include <QJsonDocument>
 #include <QUuid>
@@ -205,6 +206,23 @@ void ColumnPresetManager::buildColumnRegistry() {
     _allColumns.emplace_back("trk_bounded", "Bounded posteriors", "Evolution");
     _allColumns.emplace_back("trk_stale", "Track fit stale", "Evolution", true);
 
+    // ── Astrometric orbit ───────────────────────────────────────────────
+    // Gaia epoch astrometry and the adopted orbit, from the quantity table.
+    _allColumns.emplace_back("astrom_n_transits", "Gaia transits", "Astrometric Orbit");
+    for (int q = 0; q < astra::astrom::QtyCount; ++q) {
+        const auto &info = astra::astrom::info(q);
+        const QString label = QString::fromUtf8(info.label);
+        const QString unit  = QString::fromUtf8(info.unit);
+        _allColumns.emplace_back(astra::astrom::starValueColumn(q),
+                                 unit.isEmpty() ? label : label + " [" + unit + "]",
+                                 "Astrometric Orbit");
+        _allColumns.emplace_back(astra::astrom::starErrorColumn(q), "e_" + label,
+                                 "Astrometric Orbit");
+    }
+    _allColumns.emplace_back("astrom_delta_bic", "ΔBIC (astrom.)", "Astrometric Orbit");
+    _allColumns.emplace_back("astrom_best_delta_bic", "Best ΔBIC (search)", "Astrometric Orbit");
+    _allColumns.emplace_back("astrom_probability", "P(solution)", "Astrometric Orbit");
+
     _columnIndex.clear();
     for (const auto &c : _allColumns)
         _columnIndex[c.key] = c;
@@ -297,6 +315,15 @@ void ColumnPresetManager::buildBuiltInPresets() {
                     "trk_mass", "trk_e_mass", "trk_age", "trk_e_age",
                     "trk_age_max", "trk_e_age_max", "trk_frac_post_ehb",
                     "trk_family", "trk_in_region", "trk_bounded", "trk_stale"}));
+
+    // 7. Astrometric orbit (Gaia epoch astrometry, adopted orbit)
+    _builtInPresets.push_back(
+        makePreset("preset_astrometry", "Astrometric Orbit",
+                   {"gmag", "plx", "astrom_n_transits", "astrom_best_delta_bic",
+                    "astrom_period", "astrom_e_period", "astrom_ecc", "astrom_e_ecc",
+                    "astrom_a0", "astrom_e_a0", "astrom_incl", "astrom_e_incl",
+                    "astrom_mass_function", "astrom_e_mass_function",
+                    "rv_period", "rv_k", "comp_mass_min", "comp_mass_true"}));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

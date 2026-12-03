@@ -513,7 +513,9 @@ McmcResult runAstrometryMcmc(const ModelData& d, McmcConfig cfg, McmcProgress* p
         sol.nUsed = d.size();
         const size_t nDraw = std::min<size_t>(chain.size(), 4000);
         std::vector<std::array<double, kNumDrawCols>> draws;
+        std::vector<Point> drawPoints;
         draws.reserve(nDraw);
+        drawPoints.reserve(nDraw);
         double bestLp = kNegInf;
         Point bestPoint = chain.empty() ? walkers.front() : chain.front();
         for (size_t s = 0; s < nDraw; ++s) {
@@ -549,18 +551,35 @@ McmcResult runAstrometryMcmc(const ModelData& d, McmcConfig cfg, McmcProgress* p
             dr[dPmDec] = ls.x[kPmDec] + x[kPmDec];
             dr[dJit] = jit;
             draws.push_back(dr);
+            drawPoints.push_back(p);
         }
         if (draws.empty()) return;
 
-        // Maximum-posterior solution.
+        // The significance is that of the best orbit: the maximum posterior.
+        {
+            const KeplerShape maxShape = shapeOf(bestPoint);
+            const LinearSolution mx = solveLinear(d, &maxShape, target.jitter(bestPoint));
+            sol.lnLikeMax = mx.lnLike;
+            sol.deltaBic = res.singleBic - (-2.0 * mx.lnLikeProfile + (kNumLin + 3 + nJit) * lnN);
+        }
+        // The orbit shown and reported: the representative draw, nearest the
+        // medians of P, e and the periastron phase.
+        {
+            std::vector<std::vector<double>> coords;
+            coords.reserve(drawPoints.size());
+            const double tRef = shapeOf(bestPoint).tPeri;
+            for (const Point& p : drawPoints) {
+                const KeplerShape sh = shapeOf(p);
+                coords.push_back({sh.period, sh.ecc, wrapNear(sh.tPeri, tRef, sh.period) / sh.period});
+            }
+            bestPoint = drawPoints[drawNearestMedian(coords)];
+        }
         sol.bestShape = shapeOf(bestPoint);
         sol.bestJitter = target.jitter(bestPoint);
         const LinearSolution best = solveLinear(d, &sol.bestShape, sol.bestJitter);
         sol.bestX = best.x;
-        sol.lnLikeMax = best.lnLike;
         sol.chi2 = best.chi2;
         sol.chi2NoJitter = solveLinear(d, &sol.bestShape, 0.0).chi2;
-        sol.deltaBic = res.singleBic - (-2.0 * best.lnLikeProfile + (kNumLin + 3 + nJit) * lnN);
         double ss = 0;
         for (int k = 0; k < d.size(); ++k) {
             const double r = d.w[k] - modelW(d, k, best.x, &sol.bestShape);
@@ -641,6 +660,36 @@ McmcResult runAstrometryMcmc(const ModelData& d, McmcConfig cfg, McmcProgress* p
     res.ok = !res.solutions.empty();
     if (!res.ok) res.error = QStringLiteral("The sampler found no orbit");
     return res;
+}
+
+size_t drawNearestMedian(const std::vector<std::vector<double>>& coords)
+{
+    if (coords.empty()) return 0;
+    const size_t nc = coords.front().size();
+    std::vector<double> med(nc), scale(nc);
+    for (size_t c = 0; c < nc; ++c) {
+        std::vector<double> v;
+        v.reserve(coords.size());
+        for (const auto& row : coords) v.push_back(row[c]);
+        med[c] = percentile(v, 0.5);
+        const double s = 0.5 * (percentile(v, 0.84135) - percentile(v, 0.15865));
+        scale[c] = s > 0 && std::isfinite(s) ? s : 0.0;
+    }
+    size_t best = 0;
+    double bestD = std::numeric_limits<double>::infinity();
+    for (size_t i = 0; i < coords.size(); ++i) {
+        double d2 = 0.0;
+        for (size_t c = 0; c < nc; ++c) {
+            if (!(scale[c] > 0)) continue;
+            const double z = (coords[i][c] - med[c]) / scale[c];
+            d2 += std::isfinite(z) ? z * z : 1e300;
+        }
+        if (d2 < bestD) {
+            bestD = d2;
+            best = i;
+        }
+    }
+    return best;
 }
 
 }  // namespace astra::astrometry

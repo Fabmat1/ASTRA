@@ -1363,6 +1363,10 @@ bool DatabaseManager::runMigrations()
     // from the quantity table in core/StarTrackSummary.h.
     for (const auto& [column, type] : astra::tracks::starColumns())
         alterQueries << QString("ALTER TABLE stars ADD COLUMN %1 %2").arg(column, type);
+    // Astrometric orbits (2026-12-02): epoch astrometry and the adopted orbit
+    // mirrored on the star (astrom_*), from core/StarAstrometrySummary.h.
+    for (const auto& [column, type] : astra::astrom::starColumns())
+        alterQueries << QString("ALTER TABLE stars ADD COLUMN %1 %2").arg(column, type);
 
     for (const QString& sql : alterQueries) {
         QSqlQuery q(_db->threadConnection());            
@@ -1785,6 +1789,17 @@ std::vector<std::shared_ptr<Star>> DatabaseManager::loadStarsWhere(const QString
     const int idxTrkBounded = rec.indexOf("trk_bounded");
     const int idxTrkInputs = rec.indexOf("trk_inputs");
     const int idxTrkFracPost = rec.indexOf("trk_frac_post_ehb");
+    std::array<TrackCols, astra::astrom::QtyCount> astromCols{};
+    for (int q = 0; q < astra::astrom::QtyCount; ++q)
+        astromCols[q] = {rec.indexOf(astra::astrom::starValueColumn(q)),
+                         rec.indexOf(astra::astrom::starErrorColumn(q)),
+                         rec.indexOf(astra::astrom::starErrorUpColumn(q)),
+                         rec.indexOf(astra::astrom::starErrorDownColumn(q))};
+    const int idxAstromFitId = rec.indexOf("astrom_fit_id");
+    const int idxAstromDeltaBic = rec.indexOf("astrom_delta_bic");
+    const int idxAstromProb = rec.indexOf("astrom_probability");
+    const int idxAstromNTransits = rec.indexOf("astrom_n_transits");
+    const int idxAstromBestDbic = rec.indexOf("astrom_best_delta_bic");
 
     // Element abundances: three columns each, in the order of the element
     // table (which is also the order of the star's abundance arrays).
@@ -2051,6 +2066,24 @@ std::vector<std::shared_ptr<Star>> DatabaseManager::loadStarsWhere(const QString
                 }
             }
             star->setTrackSummary(trk);
+        }
+        {
+            StarAstrometrySummary as;
+            if (idxAstromNTransits >= 0 && !query.isNull(idxAstromNTransits))
+                as.nTransits = query.value(idxAstromNTransits).toInt();
+            as.bestDeltaBic = SqlValue::toDoubleOrNaN(query, idxAstromBestDbic);
+            if (idxAstromFitId >= 0) as.fitId = query.value(idxAstromFitId).toString();
+            if (as.hasFit()) {
+                as.deltaBic = SqlValue::toDoubleOrNaN(query, idxAstromDeltaBic);
+                as.probability = SqlValue::toDoubleOrNaN(query, idxAstromProb);
+                for (int q = 0; q < astra::astrom::QtyCount; ++q) {
+                    as.value[q] = SqlValue::toDoubleOrNaN(query, astromCols[q].v);
+                    as.err[q] = SqlValue::toDoubleOrNaN(query, astromCols[q].e);
+                    as.errUp[q] = SqlValue::toDoubleOrNaN(query, astromCols[q].up);
+                    as.errDown[q] = SqlValue::toDoubleOrNaN(query, astromCols[q].down);
+                }
+            }
+            star->setAstrometrySummary(as);
         }
         stars.push_back(std::move(star));
     }

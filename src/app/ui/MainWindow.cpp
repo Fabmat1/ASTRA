@@ -851,6 +851,11 @@ void MainWindow::updateMenuBarForProjectView(bool projectOpen)
             _fitTracksAction->setStatusTip(
                 tr("Fit evolutionary tracks to the stars' Teff and luminosity "
                    "(or log g): masses and ages"));
+            _astrometrySolutionsAction =
+                _analysisMenu->addAction("Calculate &Astrometric Solutions...");
+            _astrometrySolutionsAction->setStatusTip(
+                tr("Download Gaia DR4 epoch astrometry and search the stars "
+                   "for astrometric orbits"));
             _rvDetectabilityAction =
                 _analysisMenu->addAction("RV &Detectability...");
             _rvDetectabilityAction->setStatusTip(
@@ -874,6 +879,8 @@ void MainWindow::updateMenuBarForProjectView(bool projectOpen)
                     &ProjectView::onComputeGalacticKinematics);
             connect(_fitTracksAction, &QAction::triggered, _projectView,
                     &ProjectView::onFitEvolutionaryTracks);
+            connect(_astrometrySolutionsAction, &QAction::triggered, _projectView,
+                    &ProjectView::onCalculateAstrometricSolutions);
             connect(_rvDetectabilityAction, &QAction::triggered, _projectView,
                     &ProjectView::onRVDetectability);
             connect(_massFitAction, &QAction::triggered, this,
@@ -919,6 +926,7 @@ void MainWindow::updateMenuBarForProjectView(bool projectOpen)
             _computeKinematicsAction = nullptr;
             _fitTracksAction = nullptr;
             _rvDetectabilityAction = nullptr;
+            _astrometrySolutionsAction = nullptr;
             // Deleting the menu deletes its actions, so this pointer would
             // dangle for as long as the window lives without it.
             _massFitAction = nullptr;

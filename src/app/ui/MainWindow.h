@@ -131,6 +131,7 @@ private:
     QAction* _computeKinematicsAction = nullptr;
     QAction* _fitTracksAction = nullptr;
     QAction* _rvDetectabilityAction = nullptr;
+    QAction* _astrometrySolutionsAction = nullptr;
     QAction* _massFitAction = nullptr;
     QAction* _remoteFitsAction = nullptr;
 

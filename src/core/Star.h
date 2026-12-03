@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include "core/AsymmetricErrors.h"
 #include "core/StarTrackSummary.h"
+#include "core/StarAstrometrySummary.h"
 #include "rv/RadialVelocity.h"
 
 class Photometry;
@@ -460,6 +461,9 @@ public:
     // in the trk_* columns.  The fits themselves live in track_fits.
     const StarTrackSummary& getTrackSummary() const { return _trackSummary; }
     void setTrackSummary(const StarTrackSummary& s) { _trackSummary = s; }
+    /// Epoch astrometry and adopted astrometric orbit (astrom_* columns).
+    const StarAstrometrySummary& getAstrometrySummary() const { return _astrometrySummary; }
+    void setAstrometrySummary(const StarAstrometrySummary& s) { _astrometrySummary = s; }
     /// Track fits carried by a star package: saved with the star by
     /// DatabaseManager::saveStar and then dropped.  Empty for stars from the DB.
     void setPendingTrackFits(std::shared_ptr<std::vector<astra::evolution::TrackFitRecord>> fits)
@@ -645,6 +649,7 @@ private:
     std::function<std::shared_ptr<RadialVelocityCurve>(const QString&)> _RVLoader;
     RVCurveFactory _RVCurveFactory;
     StarTrackSummary _trackSummary;
+    StarAstrometrySummary _astrometrySummary;
     std::shared_ptr<std::vector<astra::evolution::TrackFitRecord>> _pendingTrackFits;
     std::function<std::vector<astra::evolution::TrackFitRecord>(const QString&)> _trackFitsLoader;
 

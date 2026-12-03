@@ -1,6 +1,7 @@
 #include "db/AstrometryRepository.h"
 
 #include "app/Logger.h"
+#include "core/AsymmetricErrors.h"
 #include "core/StableIds.h"
 #include "db/DBAccess.h"
 #include "db/SqlValue.h"
@@ -173,7 +174,7 @@ bool AstrometryRepository::saveEpochs(const QString& starId, const EpochAstromet
                                     .arg(starId, q.lastError().text()));
         return false;
     }
-    return true;
+    return refreshStarSummary(starId);
 }
 
 std::optional<EpochAstrometry> AstrometryRepository::epochsForStar(const QString& starId)
@@ -190,7 +191,7 @@ bool AstrometryRepository::deleteEpochs(const QString& starId)
     QSqlQuery q(_db.threadConnection());
     q.prepare("DELETE FROM astrometry_epochs WHERE star_id = :s");
     q.bindValue(":s", starId);
-    return q.exec();
+    return q.exec() && refreshStarSummary(starId);
 }
 
 QHash<QString, int> AstrometryRepository::transitCounts(const QString& projectId)
@@ -249,7 +250,7 @@ bool AstrometryRepository::saveFit(const AstrometryFitRecord& f)
                   QStringLiteral("Saving astrometric fit %1 failed: %2").arg(f.id, q.lastError().text()));
         return false;
     }
-    return true;
+    return refreshStarSummary(f.starId);
 }
 
 bool AstrometryRepository::saveFits(const std::vector<AstrometryFitRecord>& fits)
@@ -286,10 +287,18 @@ std::optional<AstrometryFitRecord> AstrometryRepository::fitById(const QString& 
 
 bool AstrometryRepository::deleteFit(const QString& id)
 {
+    QString starId;
+    {
+        QSqlQuery s(_db.threadConnection());
+        s.prepare("SELECT star_id FROM astrometry_fits WHERE id = :id");
+        s.bindValue(":id", id);
+        if (s.exec() && s.next()) starId = s.value(0).toString();
+    }
     QSqlQuery q(_db.threadConnection());
     q.prepare("DELETE FROM astrometry_fits WHERE id = :id");
     q.bindValue(":id", id);
-    return q.exec();
+    if (!q.exec()) return false;
+    return starId.isEmpty() || refreshStarSummary(starId);
 }
 
 bool AstrometryRepository::deleteFitsForStar(const QString& starId)
@@ -297,7 +306,7 @@ bool AstrometryRepository::deleteFitsForStar(const QString& starId)
     QSqlQuery q(_db.threadConnection());
     q.prepare("DELETE FROM astrometry_fits WHERE star_id = :s");
     q.bindValue(":s", starId);
-    return q.exec();
+    return q.exec() && refreshStarSummary(starId);
 }
 
 bool AstrometryRepository::setBest(const QString& starId, const QString& fitId)
@@ -315,9 +324,97 @@ bool AstrometryRepository::setBest(const QString& starId, const QString& fitId)
         on.bindValue(":s", starId);
         ok = on.exec() && on.numRowsAffected() == 1;
     }
+    ok = ok && refreshStarSummary(starId);
     if (own) {
         if (ok) db.commit();
         else db.rollback();
     }
     return ok;
+}
+
+StarAstrometrySummary AstrometryRepository::summaryForStar(const QString& starId)
+{
+    namespace aq = astra::astrom;
+    StarAstrometrySummary s;
+    {
+        QSqlQuery q(_db.threadConnection());
+        q.prepare("SELECT n_transits FROM astrometry_epochs WHERE star_id = :s ORDER BY fetched_at DESC LIMIT 1");
+        q.bindValue(":s", starId);
+        if (q.exec() && q.next()) s.nTransits = q.value(0).toInt();
+    }
+    {
+        QSqlQuery q(_db.threadConnection());
+        q.prepare("SELECT MAX(delta_bic) FROM astrometry_fits WHERE star_id = :s AND run_id = "
+                  "(SELECT run_id FROM astrometry_fits WHERE star_id = :s2 AND method = 'mcmc' "
+                  "ORDER BY created_at DESC LIMIT 1)");
+        q.bindValue(":s", starId);
+        q.bindValue(":s2", starId);
+        if (q.exec() && q.next()) s.bestDeltaBic = SqlValue::toDoubleOrNaN(q, 0);
+    }
+    QSqlQuery q(_db.threadConnection());
+    q.prepare("SELECT * FROM astrometry_fits WHERE star_id = :s AND is_best_fit <> 0 "
+              "ORDER BY created_at DESC LIMIT 1");
+    q.bindValue(":s", starId);
+    if (!q.exec() || !q.next()) return s;
+    const QSqlRecord rec = q.record();
+    auto dbl = [&](const QString& c) { return SqlValue::toDoubleOrNaN(q, rec.indexOf(c)); };
+    s.fitId = q.value(rec.indexOf("id")).toString();
+    s.deltaBic = dbl("delta_bic");
+    s.probability = dbl("probability");
+    for (int i = 0; i < aq::QtyCount; ++i) {
+        const QString col = QLatin1String(aq::info(i).fitColumn);
+        s.value[i] = dbl(col);
+        const double up = dbl(col + "_error_up"), down = dbl(col + "_error_down");
+        if (!std::isfinite(s.value[i]) || (!std::isfinite(up) && !std::isfinite(down))) continue;
+        const AsymErr::StoredError e = AsymErr::toStorage(up, down);
+        s.err[i] = e.sym;
+        s.errUp[i] = e.up;
+        s.errDown[i] = e.down;
+    }
+    return s;
+}
+
+bool AstrometryRepository::writeStarSummary(const QString& starId, const StarAstrometrySummary& s)
+{
+    namespace aq = astra::astrom;
+    static const QString sql = [] {
+        QStringList assign;
+        for (const auto& col : aq::starColumns()) assign << col.first + " = :" + col.first;
+        return QStringLiteral("UPDATE stars SET %1 WHERE id = :star_id").arg(assign.join(", "));
+    }();
+    QSqlQuery q(_db.threadConnection());
+    q.prepare(sql);
+    bindStarAstrometrySummary(q, s);
+    q.bindValue(":star_id", starId);
+    if (!q.exec()) {
+        LOG_ERROR("Astrometry", QStringLiteral("Writing the astrometry summary of star %1 failed: %2")
+                                    .arg(starId, q.lastError().text()));
+        return false;
+    }
+    return true;
+}
+
+bool AstrometryRepository::refreshStarSummary(const QString& starId, StarAstrometrySummary* out)
+{
+    const StarAstrometrySummary s = summaryForStar(starId);
+    if (out) *out = s;
+    return writeStarSummary(starId, s);
+}
+
+void bindStarAstrometrySummary(QSqlQuery& q, const StarAstrometrySummary& s)
+{
+    namespace aq = astra::astrom;
+    const bool has = s.hasFit();
+    const double nan = StarAstrometrySummary::nan;
+    q.bindValue(":astrom_fit_id", has ? QVariant(s.fitId) : QVariant());
+    q.bindValue(":astrom_delta_bic", SqlValue::fromDouble(has ? s.deltaBic : nan));
+    q.bindValue(":astrom_probability", SqlValue::fromDouble(has ? s.probability : nan));
+    q.bindValue(":astrom_n_transits", s.hasData() ? QVariant(s.nTransits) : QVariant());
+    q.bindValue(":astrom_best_delta_bic", SqlValue::fromDouble(s.bestDeltaBic));
+    for (int i = 0; i < aq::QtyCount; ++i) {
+        q.bindValue(":" + aq::starValueColumn(i), SqlValue::fromDouble(has ? s.value[i] : nan));
+        q.bindValue(":" + aq::starErrorColumn(i), SqlValue::fromDouble(has ? s.err[i] : nan));
+        q.bindValue(":" + aq::starErrorUpColumn(i), SqlValue::fromDouble(has ? s.errUp[i] : nan));
+        q.bindValue(":" + aq::starErrorDownColumn(i), SqlValue::fromDouble(has ? s.errDown[i] : nan));
+    }
 }

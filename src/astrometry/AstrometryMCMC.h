@@ -67,7 +67,8 @@ struct McmcProgress {
     std::atomic<bool> cancel{false};
 };
 
-/// Median and 16th/84th percentiles, plus the value at maximum posterior.
+/// Median and 16th/84th percentiles, plus the value of the representative
+/// orbit (see drawNearestMedian; stored as "best").
 struct Estimate {
     double median = 0.0, lo = 0.0, hi = 0.0, best = 0.0;
     double errUp() const { return hi - median; }
@@ -80,6 +81,15 @@ const QStringList& solutionQuantities();
 QString quantityUnit(const QString& q);
 QString quantityLabel(const QString& q);
 
+/// The representative draw: the one closest to the posterior medians, each
+/// coordinate scaled by its 15.9-84.1 % half range (rows: draws; periodic
+/// coordinates unwrapped by the caller). Its orbit is what the plots draw and
+/// the "best" values report. The maximum of the posterior density is a poor
+/// choice for that: with a weak orbit it sits in a thin corner (often at the
+/// largest eccentricity) that holds little of the posterior and moves from run
+/// to run, and medians taken one parameter at a time are not one orbit.
+size_t drawNearestMedian(const std::vector<std::vector<double>>& coords);
+
 /// Columns of a stored posterior draw.
 enum DrawCol : int {
     dP = 0, dE, dTp, dA, dB, dF, dG, dRa, dDec, dPlx, dPmRa, dPmDec, dJit, kNumDrawCols
@@ -88,7 +98,7 @@ enum DrawCol : int {
 struct Solution {
     double probability = 0.0;             ///< posterior probability of this period mode
     double lnLikeMax = 0.0;
-    double chi2 = 0.0;                    ///< at maximum posterior, with the fitted jitter
+    double chi2 = 0.0;                    ///< of the representative orbit, with the fitted jitter
     double chi2NoJitter = 0.0;            ///< same orbit, jitter = 0
     double rms = 0.0;                     ///< unweighted RMS of the AL residuals [mas]
     int nUsed = 0;

@@ -8,8 +8,8 @@
 // Right: the sky-plane orbit of the photocentre with every Gaia transit drawn
 // as its along-scan constraint (a bar along the scan direction, coloured by
 // time), the 2-D visit positions with their error ellipses, and tabs with the
-// along-scan residuals, the period search and the tables of visits and
-// transits.
+// along-scan residuals, the period search, the radial velocities of a joint
+// RV + astrometry fit and the tables of visits and transits.
 
 #include "astrometry/AstrometryFit.h"
 #include "astrometry/EpochAstrometry.h"
@@ -67,12 +67,14 @@ private:
     void storeEpochs(EpochAstrometry ea);
 
     void runMcmc();
+    void runJointRv();
     void cancelRun();
     void setBusy(bool busy, const QString& what = {});
 
     void fillSolutions();
     void onSolutionSelected();
     void adoptSelected();
+    void updateAdoptButton();
     void deleteSelectedRun();
     const AstrometryFitRecord* selectedFit() const;
 
@@ -80,6 +82,7 @@ private:
     void drawSky();
     void drawResiduals();
     void drawPeriodogram();
+    void drawRv();
     void fillParameters();
     void fillVisits();
     void fillTransits();
@@ -105,7 +108,10 @@ private:
     QCheckBox* _fitJitter = nullptr;
     QComboBox* _effort = nullptr;
     QSpinBox* _maxSolutions = nullptr;
+    QDoubleSpinBox* _rvWeight = nullptr;
+    QDoubleSpinBox* _kMaxFactor = nullptr;
     QPushButton* _runButton = nullptr;
+    QPushButton* _rvButton = nullptr;
     QPushButton* _cancelButton = nullptr;
     QProgressBar* _progress = nullptr;
     QLabel* _status = nullptr;
@@ -127,6 +133,7 @@ private:
     QCustomPlot* _resid = nullptr;
     QComboBox* _residMode = nullptr;
     QCustomPlot* _pgram = nullptr;
+    QCustomPlot* _rvPlot = nullptr;
     QTableWidget* _visits = nullptr;
     QTableWidget* _transits = nullptr;
 

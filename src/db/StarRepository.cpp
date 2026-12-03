@@ -1,6 +1,7 @@
 #include "db/StarRepository.h"
 #include "db/DBAccess.h"
 #include "db/SqlValue.h"
+#include "db/AstrometryRepository.h"
 #include "fitting/ElementAbundances.h"
 #include "core/Star.h"
 #include "core/Project.h"
@@ -110,12 +111,14 @@ static const QString& abundanceAssignmentList()
     return s;
 }
 
-// The evolutionary-track block (trk_*) is generated from the quantity table in
-// core/StarTrackSummary.h, like the abundances from the element table.
+// The evolutionary-track block (trk_*) and the astrometric-orbit block
+// (astrom_*) are generated from the quantity tables in core/StarTrackSummary.h
+// and core/StarAstrometrySummary.h, like the abundances from the element table.
 static QStringList trackColumnNames()
 {
     QStringList cols;
     for (const auto& c : astra::tracks::starColumns()) cols << c.first;
+    for (const auto& c : astra::astrom::starColumns()) cols << c.first;
     return cols;
 }
 
@@ -145,9 +148,11 @@ static const QString& trackAssignmentList()
     return s;
 }
 
-// Evolutionary-track bindings shared by saveStar() and updateStarRow().
+// Evolutionary-track and astrometric-orbit bindings shared by saveStar() and
+// updateStarRow().
 static void bindTrackFields(QSqlQuery& query, const Star& star)
 {
+    bindStarAstrometrySummary(query, star.getAstrometrySummary());
     const StarTrackSummary& t = star.getTrackSummary();
     const bool has = t.hasFit();
     query.bindValue(":trk_family", has ? QVariant(t.family) : QVariant());
@@ -536,6 +541,8 @@ StarRepository::copyStarsToProject(const std::vector<QString>& starIds,
         QHash<QString, QString> starExpr{{"id", "m.new"}, {"project_id", ":target"}};
         if (columns.value("stars").contains("trk_fit_id") && columns.contains("track_fits"))
             starExpr.insert("trk_fit_id", mappedExpr("trk_fit_id", "track_fit", true));
+        if (columns.value("stars").contains("astrom_fit_id") && columns.contains("astrometry_fits"))
+            starExpr.insert("astrom_fit_id", mappedExpr("astrom_fit_id", "astrometry_fit", true));
         insertSql << copyInsertSql("stars", columns.value("stars"), "star", starExpr);
     }
     for (const CopyTable& t : copyTables()) {

@@ -6,6 +6,7 @@
 
 #include "astrometry/AstrometryFit.h"
 #include "astrometry/EpochAstrometry.h"
+#include "core/StarAstrometrySummary.h"
 
 #include <QHash>
 #include <QString>
@@ -15,6 +16,11 @@
 #include <vector>
 
 class DBAccess;
+class QSqlQuery;
+
+/// Bind every astrom_* column placeholder (":astrom_period", ...) of `q` from `s`.
+/// Shared by the repository and the star row statements.
+void bindStarAstrometrySummary(QSqlQuery& q, const StarAstrometrySummary& s);
 
 class AstrometryRepository {
 public:
@@ -39,6 +45,17 @@ public:
     bool deleteFitsForStar(const QString& starId);
     /// Make `fitId` the star's adopted solution (none if empty).
     bool setBest(const QString& starId, const QString& fitId);
+
+    /// The star's astrom_* mirror as the tables say it should be: transit count
+    /// of its epoch astrometry and the adopted fit's values.
+    StarAstrometrySummary summaryForStar(const QString& starId);
+    /// Rewrite the star's astrom_* columns from the tables. Every mutating
+    /// method above calls this, so the star row never disagrees with them; the
+    /// in-memory Star still has to be given summaryForStar() by the caller
+    /// (astra::astrometry::syncStarSummary does both).
+    bool refreshStarSummary(const QString& starId, StarAstrometrySummary* out = nullptr);
+    /// Write `summary` to the star's astrom_* columns.
+    bool writeStarSummary(const QString& starId, const StarAstrometrySummary& summary);
 
 private:
     DBAccess& _db;

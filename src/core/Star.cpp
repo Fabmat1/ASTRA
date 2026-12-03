@@ -422,6 +422,29 @@ const std::unordered_map<QString, Star::FieldGetter>& Star::getFieldMap()
     m.emplace("trk_inputs", [](const Star* s) { return QVariant(s->getTrackSummary().inputs); });
     m.emplace("trk_frac_post_ehb",
               [](const Star* s) { return dblVar(s->getTrackSummary().fracPostEhb); });
+
+    // ── Astrometric orbit (adopted fit) ─────────────────────────────────────
+    for (int q = 0; q < astra::astrom::QtyCount; ++q) {
+        m.emplace(astra::astrom::starValueColumn(q),
+                  [q](const Star* s) { return dblVar(s->getAstrometrySummary().value[q]); });
+        m.emplace(astra::astrom::starErrorColumn(q),
+                  [q](const Star* s) { return dblVar(s->getAstrometrySummary().err[q]); });
+        m.emplace(astra::astrom::starErrorUpColumn(q),
+                  [q](const Star* s) { return dblVar(s->getAstrometrySummary().errUp[q]); });
+        m.emplace(astra::astrom::starErrorDownColumn(q),
+                  [q](const Star* s) { return dblVar(s->getAstrometrySummary().errDown[q]); });
+    }
+    m.emplace("astrom_fit_id", [](const Star* s) { return QVariant(s->getAstrometrySummary().fitId); });
+    m.emplace("astrom_delta_bic",
+              [](const Star* s) { return dblVar(s->getAstrometrySummary().deltaBic); });
+    m.emplace("astrom_best_delta_bic",
+              [](const Star* s) { return dblVar(s->getAstrometrySummary().bestDeltaBic); });
+    m.emplace("astrom_probability",
+              [](const Star* s) { return dblVar(s->getAstrometrySummary().probability); });
+    m.emplace("astrom_n_transits", [](const Star* s) {
+        const int n = s->getAstrometrySummary().nTransits;
+        return n < 0 ? QVariant() : QVariant(n);
+    });
     return m;
     }();
     return map;

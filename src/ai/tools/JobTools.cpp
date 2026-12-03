@@ -43,6 +43,7 @@
 #include "fitting/UserFitDefaults.h"
 #include "evolution/StarTracks.h"
 #include "astrometry/AstrometryFit.h"
+#include "astrometry/AstrometryService.h"
 #include "db/AstrometryRepository.h"
 #include "lightcurve/LightcurveFetchService.h"
 #include "massfit/MassFitPlan.h"
@@ -665,6 +666,7 @@ struct LocalShared {
     std::shared_ptr<RVMCMC::Result>       mcmcResult;
     std::shared_ptr<evolution::TrackRunOutcome> trackOutcome;
     std::shared_ptr<astrometry::McmcResult> astroResult;
+    std::shared_ptr<astrometry::JointResult> jointResult;
     QString                               workerError;
 
     void append(const QString& line)
@@ -736,6 +738,10 @@ struct Job {
     astrometry::McmcConfig astroCfg;
     std::shared_ptr<astrometry::McmcProgress> astroProgress;
     QString astroAdopt = QStringLiteral("if_significant");
+    // Joint fit with the star's radial velocities (with_rv).
+    bool astroJoint = false;
+    astrometry::RvInputs rvInputs;
+    astrometry::JointConfig jointCfg;
 
     void note(const QString& line)
     {
@@ -852,6 +858,7 @@ private:
     void finishMcmc(Job& j);
     void finishTrack(Job& j);
     void finishAstrometry(Job& j);
+    void finishAstrometryJoint(Job& j);
 
     AiHost* _host;
     std::shared_ptr<Anchor> _anchor;
@@ -1161,7 +1168,8 @@ QJsonObject JobRegistry::view(Job& j, bool detail, int tail)
             progress = progressJson(double(j.astroProgress->done.load()),
                                     double(std::max<long long>(1, j.astroProgress->total.load())));
             if (state == QLatin1String("running"))
-                phase = QStringLiteral("%1 (stage %2 of 4)").arg(QLatin1String(stages[st])).arg(st);
+                phase = j.astroJoint ? QStringLiteral("joint RV + astrometry MCMC")
+                                     : QStringLiteral("%1 (stage %2 of 4)").arg(QLatin1String(stages[st])).arg(st);
         }
         if (state == QLatin1String("queued"))
             phase = QStringLiteral("waiting for the previous local job of this kind to finish");
@@ -1511,18 +1519,29 @@ void JobRegistry::finishTrack(Job& j)
 void JobRegistry::startAstrometry(Job& j)
 {
     j.state = QStringLiteral("running");
-    j.local->append(QStringLiteral("Searching %1 transits for astrometric orbits (P %2-%3 d)")
-                        .arg(j.astroData.size()).arg(j.astroCfg.periodMin).arg(j.astroCfg.periodMax));
+    if (j.astroJoint)
+        j.local->append(QStringLiteral("Fitting %1 transits and %2 radial velocities jointly (RV P = %3 d)")
+                            .arg(j.astroData.size()).arg(j.rvInputs.data.size()).arg(j.rvInputs.start.period));
+    else
+        j.local->append(QStringLiteral("Searching %1 transits for astrometric orbits (P %2-%3 d)")
+                            .arg(j.astroData.size()).arg(j.astroCfg.periodMin).arg(j.astroCfg.periodMax));
     std::weak_ptr<Anchor> anchor = _anchor;
     auto shared = j.local;
     auto progress = j.astroProgress;
     const astrometry::ModelData data = j.astroData;
     const astrometry::McmcConfig cfg = j.astroCfg;
+    const bool joint = j.astroJoint;
+    const astrometry::RvInputs rv = j.rvInputs;
+    const astrometry::JointConfig jcfg = j.jointCfg;
     const QString jobId = j.id;
-    QThread* th = QThread::create([anchor, shared, progress, data, cfg, jobId] {
+    QThread* th = QThread::create([anchor, shared, progress, data, cfg, joint, rv, jcfg, jobId] {
         try {
-            shared->astroResult = std::make_shared<astrometry::McmcResult>(
-                astrometry::runAstrometryMcmc(data, cfg, progress.get()));
+            if (joint)
+                shared->jointResult = std::make_shared<astrometry::JointResult>(
+                    astrometry::runJointRvAstrometry(data, rv.data, rv.start, jcfg, progress.get()));
+            else
+                shared->astroResult = std::make_shared<astrometry::McmcResult>(
+                    astrometry::runAstrometryMcmc(data, cfg, progress.get()));
         } catch (const std::exception& e) {
             shared->workerError = QString::fromUtf8(e.what());
         } catch (...) {
@@ -1537,8 +1556,78 @@ void JobRegistry::startAstrometry(Job& j)
     th->start();
 }
 
+void JobRegistry::finishAstrometryJoint(Job& j)
+{
+    LocalShared& L = *j.local;
+    if (!L.workerError.isEmpty()) { j.state = QStringLiteral("failed"); j.error = L.workerError; return; }
+    if (!L.jointResult || L.jointResult->cancelled || L.cancel.load()) {
+        j.state = QStringLiteral("cancelled");
+        j.error = QStringLiteral("Cancelled; nothing was saved.");
+        return;
+    }
+    const astrometry::JointResult& r = *L.jointResult;
+    if (!r.ok) { j.state = QStringLiteral("failed"); j.error = r.error; return; }
+    const QString starId = j.starIds.value(0);
+    QString pid;
+    auto star = _host->star(starId, &pid);
+    if (!star) {
+        j.state = QStringLiteral("failed");
+        j.error = QStringLiteral("The star was deleted while the fit ran.");
+        return;
+    }
+    auto recs = astrometry::recordsFromJointResult(r, starId, j.rvInputs.rvFitId);
+    auto& repo = _host->db()->astrometry();
+    // A joint fit supersedes an adopted solution of the same orbit (period
+    // within 5 %), but not a different adopted orbit.
+    const double pNew = recs.front().bestShape().period;
+    bool blocked = false;
+    for (const auto& f : repo.fitsForStar(starId))
+        if (f.isBest) {
+            const double p = f.value(QStringLiteral("period"));
+            blocked = !std::isfinite(p) || std::abs(p - pNew) > 0.05 * p;
+        }
+    const bool significant = recs.front().deltaBic > 10.0;
+    const bool adopt = j.astroAdopt == QLatin1String("always") ||
+                       (j.astroAdopt == QLatin1String("if_significant") && significant && !blocked);
+    // Each solution's RV orbit also becomes an RV fit; the adopted one is the
+    // best RV fit when the star has none.
+    const QStringList rvFitIds = astrometry::addJointRvFits(*_host->db(), pid, star, recs, adopt);
+    if (!repo.saveFits(recs)) {
+        j.state = QStringLiteral("failed");
+        j.error = QStringLiteral("Saving the joint solutions failed.");
+        return;
+    }
+    QString adopted;
+    if (adopt && repo.setBest(starId, recs.front().id)) adopted = recs.front().id;
+    if (auto s = _host->star(starId)) astrometry::syncStarSummary(*_host->db(), *s);
+    DataChangeBus::instance().postStarDataChanged(pid, starId, QStringLiteral("astrometry"));
+    QJsonArray sols;
+    for (auto& f : recs) {
+        f.isBest = f.id == adopted;
+        sols.append(tools::astrometryFitJson(f));
+    }
+    QJsonObject res;
+    res.insert(QStringLiteral("run_id"), recs.front().runId);
+    res.insert(QStringLiteral("rv_fit_id"), j.rvInputs.rvFitId.isEmpty() ? QJsonValue() : QJsonValue(j.rvInputs.rvFitId));
+    res.insert(QStringLiteral("period_searched"), r.config.search);
+    res.insert(QStringLiteral("n_transits"), r.nAstro);
+    res.insert(QStringLiteral("n_rv"), r.nRv);
+    res.insert(QStringLiteral("n_rv_secondary"), r.nRvSecondary);
+    res.insert(QStringLiteral("adopted_fit_id"), adopted.isEmpty() ? QJsonValue() : QJsonValue(adopted));
+    res.insert(QStringLiteral("created_rv_fit_ids"), QJsonArray::fromStringList(rvFitIds));
+    res.insert(QStringLiteral("solutions"), sols);
+    res.insert(QStringLiteral("n_likelihood_evaluations"), double(r.nEvaluations));
+    j.result = res;
+    j.state = QStringLiteral("finished");
+    j.error.clear();
+}
+
 void JobRegistry::finishAstrometry(Job& j)
 {
+    if (j.astroJoint) {
+        finishAstrometryJoint(j);
+        return;
+    }
     LocalShared& L = *j.local;
     if (!L.workerError.isEmpty()) { j.state = QStringLiteral("failed"); j.error = L.workerError; return; }
     if (!L.astroResult || L.astroResult->cancelled || L.cancel.load()) {
@@ -1570,6 +1659,7 @@ void JobRegistry::finishAstrometry(Job& j)
                           || (j.astroAdopt == QLatin1String("if_significant") && significant && !hadAdopted))) {
         if (repo.setBest(starId, recs.front().id)) adopted = recs.front().id;
     }
+    if (auto s = _host->star(starId)) astrometry::syncStarSummary(*_host->db(), *s);
     DataChangeBus::instance().postStarDataChanged(pid, starId, QStringLiteral("astrometry"));
     QJsonArray sols;
     for (auto& f : recs) {
@@ -3199,7 +3289,32 @@ void registerJobTools(AiRuntime& rt)
             "e < ecc_max, uniform phase, log-uniform jitter. adopt: if_significant (default: "
             "adopt the most probable solution when delta_bic > 10 and the star has no adopted "
             "one), always, never. Takes seconds (quick) to a minute (thorough). Returns a job_id "
-            "for get_job.");
+            "for get_job.\n\nwith_rv: fit the epoch astrometry and the star's unflagged radial velocities "
+            "jointly (SB1, or SB2 when there are companion points, component 2). The orbit is shared: "
+            "P, e, T_p; K1, gamma, omega (and K2) from the RVs; i, Omega, a0 from the astrometry. "
+            "No RV orbit is needed: the period is searched with a chi2 landscape of both data sets "
+            "(astrometric circular orbit plus the RV landscape's bounded cell fit per period cell), "
+            "the best candidates are polished and sampled, each period mode becomes a solution "
+            "with its probability; the best RV fit, if any, is one more candidate (rv_search=false: "
+            "only that one, within P/2..2P). rv_weight w scales the RV log-likelihood (default 1; each "
+            "data set has its own fitted jitter, which already balances them). As in the RV chi2 "
+            "landscape, K1 and K2 are bounded by k_max_factor (default 1.5) x the RV span (per solution "
+            "at least twice the K its astrometric orbit implies for a dark companion) and gamma by "
+            "that amplitude around the RVs, so sparse RVs cannot be fitted with a huge spike between "
+            "points; k_at_bound in a solution says the amplitude ran into that bound. Each solution adds "
+            "rv_values: k, gamma, omega_rv, delta_omega (astrometric minus RV omega modulo 180 deg; "
+            "near 0 when the astrometric signal is the RV orbit), big_omega_full (node over 360 deg), "
+            "a1sini, a0_dark (photocentre size for a dark companion), dilution D = a0/a0_dark (1: dark "
+            "companion, < 1: luminous), mass_function_rv, m2 (SB1: companion mass from the RV mass "
+            "function and the astrometric i, with the SED primary mass), and for an SB2 k2, "
+            "mass_ratio (M2/M1), m1_dyn, m2_dyn (dynamical masses) and light_fraction (companion share "
+            "of the G-band light), plus astrometric_p_value (chi2 test of an astrometric orbit at "
+            "that orbit, 4 dof). delta_bic is the astrometric single star vs orbit at that orbit. "
+            "if_significant adopts the most probable solution when delta_bic > 10 unless an orbit "
+            "with a different period (> 5 %) is adopted. Every solution's RV orbit is also added to "
+            "the star's RV curve as an eccentric RV fit (method rv_astrometry#rank, ids in "
+            "created_rv_fit_ids; each solution's created_rv_fit_id); the adopted one becomes the best "
+            "RV fit when the star has none. Deleting the astrometric solutions deletes these RV fits.");
         t.inputSchema = Schema()
             .str(QStringLiteral("star_id"), QStringLiteral("Star id"), true)
             .num(QStringLiteral("period_min"), QStringLiteral("Shortest period [d], default 2"))
@@ -3213,11 +3328,25 @@ void registerJobTools(AiRuntime& rt)
             .enumStr(QStringLiteral("adopt"), {QStringLiteral("if_significant"), QStringLiteral("always"),
                                                 QStringLiteral("never")},
                      QStringLiteral("Whether to adopt the most probable solution"))
-            .integer(QStringLiteral("seed"), QStringLiteral("Random seed"));
+            .integer(QStringLiteral("seed"), QStringLiteral("Random seed"))
+            .boolean(QStringLiteral("with_rv"),
+                     QStringLiteral("Fit the astrometry and the star's RVs jointly (default false)"))
+            .boolean(QStringLiteral("rv_search"),
+                     QStringLiteral("with_rv: search the period (default true); false starts only from the best RV orbit"))
+            .num(QStringLiteral("rv_weight"),
+                 QStringLiteral("with_rv: weight w of the RVs, ln L = ln L_ast + w ln L_RV (default 1)"))
+            .num(QStringLiteral("k_max_factor"),
+                 QStringLiteral("with_rv: K1 and K2 at most this x the RV span, gamma within that of the RVs (default 1.5)"));
         t.risk = Risk::Modify;
         t.handler = ToolDef::sync([host, reg](const ToolCall& c) {
             QString pid;
             auto s = resolveStar(*host, c, &pid);
+            const bool withRv = c.flag(QStringLiteral("with_rv"), false);
+            astrometry::RvInputs rvIn;
+            if (withRv) {
+                rvIn = astrometry::rvInputsFor(*s);
+                if (!rvIn.error.isEmpty()) throw ToolError(rvIn.error);
+            }
             const auto ea = host->db()->astrometry().epochsForStar(s->getId());
             if (!ea) throw ToolError(QStringLiteral("The star has no epoch astrometry; use fetch_astrometry first."));
             astrometry::ModelData data = astrometry::ModelData::from(*ea);
@@ -3255,6 +3384,31 @@ void registerJobTools(AiRuntime& rt)
             j->astroAdopt = c.str(QStringLiteral("adopt"), QStringLiteral("if_significant"));
             j->title = QStringLiteral("Astrometric orbit search for %1").arg(starName(*s));
             j->params = cfg.toJson();
+            if (withRv) {
+                astrometry::JointConfig jc;
+                jc.eccMax = cfg.eccMax;
+                jc.fitJitter = cfg.fitJitter;
+                jc.seed = cfg.seed;
+                jc.m1 = rvIn.m1;
+                jc.m1Err = rvIn.m1Err;
+                jc.search = c.flag(QStringLiteral("rv_search"), true);
+                if (!jc.search && !(rvIn.start.period > 0))
+                    throw ToolError(QStringLiteral("rv_search false needs an RV orbit; the star has no best RV fit."));
+                jc.rvWeight = c.num(QStringLiteral("rv_weight"), 1.0);
+                if (!(jc.rvWeight > 0)) throw ToolError(QStringLiteral("rv_weight must be positive"));
+                jc.kMaxFactor = c.num(QStringLiteral("k_max_factor"), 1.5);
+                if (!(jc.kMaxFactor > 0)) throw ToolError(QStringLiteral("k_max_factor must be positive"));
+                jc.maxSolutions = cfg.maxSolutions;
+                if (c.args().contains(QStringLiteral("period_min"))) jc.periodMin = cfg.periodMin;
+                if (cfg.periodMax > 0) jc.periodMax = cfg.periodMax;
+                if (effort == QLatin1String("quick")) { jc.nWalkers = 32; jc.nBurn = 800; jc.nSteps = 800; }
+                else if (effort == QLatin1String("thorough")) { jc.nWalkers = 64; jc.nBurn = 4000; jc.nSteps = 4000; }
+                j->astroJoint = true;
+                j->rvInputs = std::move(rvIn);
+                j->jointCfg = jc;
+                j->title = QStringLiteral("Joint RV + astrometric orbit for %1").arg(starName(*s));
+                j->params = jc.toJson();
+            }
             Job* job = reg->add(std::move(j));
             reg->pumpLocal();
             QJsonObject out = reg->view(*job, false, 0);

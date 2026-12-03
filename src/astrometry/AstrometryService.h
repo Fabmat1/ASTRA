@@ -5,14 +5,22 @@
 // synchronous; run it on a worker thread.
 
 #include "astrometry/EpochAstrometry.h"
+#include "astrometry/JointRvFit.h"
 
 #include <QString>
 
+#include <QStringList>
+
 #include <atomic>
 #include <map>
+#include <memory>
 #include <optional>
+#include <vector>
 
 class Star;
+class RVFit;
+
+class DatabaseManager;
 
 namespace astra::astrometry {
 
@@ -42,5 +50,46 @@ std::map<QString, EpochAstrometry> importEpochAstrometryFile(const QString& path
 
 /// Carry the user's transit exclusions over from `previous` to `fresh` (by transit id).
 void keepExclusions(const EpochAstrometry& previous, EpochAstrometry& fresh);
+
+/// Give `star` its astrom_* summary as the database now holds it (the repository
+/// keeps the star row current on every change) and tell open views. Call after
+/// changing a star's epoch astrometry or astrometric fits.
+void syncStarSummary(DatabaseManager& db, Star& star);
+
+/// What a joint RV + astrometry fit needs from the star: its unflagged RVs
+/// (component 1 and, for an SB2, 2), its best RV orbit as a starting point if
+/// it has one (start.period 0 otherwise), and the SED primary mass for M₂ (NaN
+/// if none). `error` is set when it cannot run.
+struct RvInputs {
+    RvData data;
+    RvStart start;
+    QString rvFitId;
+    double m1 = std::numeric_limits<double>::quiet_NaN();
+    double m1Err = 0.0;
+    QString error;
+};
+RvInputs rvInputsFor(Star& star);
+
+/// The RV orbit of a joint RV + astrometry solution as an eccentric RV fit
+/// (method "rv_astrometry#<rank>"): P, e, K₁, K₂ (SB2), γ, ω and periastron
+/// phase of the representative orbit (the curve the astrometry window draws),
+/// with the 15.9/84.1 % ranges as errors, the phase counted from
+/// `referenceBjd` (the curve's first point, as RVFit expects). Not yet added to
+/// a curve. nullptr for a record that is not joint.
+std::shared_ptr<RVFit> rvFitFromJointRecord(const AstrometryFitRecord& rec, double referenceBjd);
+
+/// One RV fit per joint solution, added to the star's RV curve and saved, so
+/// the joint orbits show with the RV points like any other RV fit. Each record's
+/// results.rv_joint.created_rv_fit_id names its fit: call this before saving the
+/// records. With makeBest the first record's fit becomes the best RV fit when
+/// the curve has none. Updates the star row and tells open views. Returns the
+/// ids of the new fits.
+QStringList addJointRvFits(DatabaseManager& db, const QString& projectId, const std::shared_ptr<Star>& star,
+                           std::vector<AstrometryFitRecord>& recs, bool makeBest);
+
+/// Delete the RV fits that these joint records created (see addJointRvFits).
+/// Returns how many were deleted.
+int deleteJointRvFits(DatabaseManager& db, const QString& projectId, const std::shared_ptr<Star>& star,
+                      const std::vector<AstrometryFitRecord>& recs);
 
 }  // namespace astra::astrometry

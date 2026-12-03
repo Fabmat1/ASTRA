@@ -106,13 +106,19 @@ non-single-star processing).
 ## Reading a solution
 
 For each solution, the parameter table gives the median with errors to the
-15.87 and 84.13 % quantiles, and the maximum-posterior value:
+15.87 and 84.13 % quantiles, and the value of the **orbit shown**: the
+posterior draw closest to the medians, which the plots draw. It is one
+consistent orbit, unlike the medians taken one parameter at a time, and unlike
+the maximum of the posterior density it does not jump around: with a weak
+orbit that maximum often sits in a thin corner at the largest eccentricity
+that holds little of the posterior. ΔBIC is still that of the best-fitting
+orbit.
 
 | Parameter | Meaning |
 |---|---|
 | P [d], e, T_p [BJD TCB] | period, eccentricity, time of periastron |
 | a₀ [mas] | semi-major axis of the **photocentre** orbit |
-| i, ω, Ω [deg] | inclination, argument of periastron, ascending node. Ω is given in 0 to 180°; astrometry alone cannot tell (ω, Ω) from (ω+180°, Ω+180°) |
+| i, ω, Ω [deg] | inclination, argument of periastron, ascending node. Ω is given in 0 to 180°; astrometry alone cannot tell (ω, Ω) from (ω+180°, Ω+180°); a joint fit with RVs can (see below) |
 | A, B, F, G [mas] | Thiele-Innes constants |
 | ϖ, μα\*, μδ, Δα\*, Δδ | parallax, proper motion and offset at J2017.5 |
 | σ_jit [mas] | per-transit jitter |
@@ -129,12 +135,111 @@ The mass function holds for the photocentre. With a luminous companion the
 photocentre orbit is smaller than the primary's orbit, so the dark-companion
 mass is a lower limit.
 
+## With radial velocities
+
+**Fit with RVs** searches the epoch astrometry and the star's radial
+velocities together. Both data sets share P, e and T_p; K, γ and ω come from
+the RVs, the inclination, the node and a₀ from the astrometry. No RV orbit is
+needed: a χ² landscape of both data sets gives candidate periods within the
+period range, each is polished and sampled, and every period mode becomes a
+solution with its probability. If the star has a best RV fit, its orbit is
+tried as one more candidate.
+
+The landscape works like the RV fit's **χ² landscape**: every period cell
+adds the circular astrometric orbit to the RVs' bounded cell fit (eccentric
+when there are at least seven velocities).
+
+**RV amplitude** bounds K₁ and K₂, again as in the RV χ² landscape: at most
+that many times the span of the measured velocities (default 1.5), with γ
+within that amplitude of them. Without a bound, a few RVs can be fitted by a
+very eccentric orbit whose periastron spike of thousands of km/s falls between
+the points. RVs that cover only a small part of a long orbit span much less
+than 2K, so in each solution the bound is never below twice the K that its
+astrometric orbit implies for a dark companion. When the K posterior reaches
+the bound, the verdict says so: the RVs do not constrain the amplitude, and
+the bound shapes K, D and the masses. Raise it if you know the RVs only catch
+the orbit near a velocity extreme.
+
+All unflagged RVs are used. Points of the companion (component 2) make it an
+SB2: they follow the same orbit with −K₂, and K₂/K₁ is fitted too.
+
+**RV weight** w scales the RVs in the joint likelihood, ln L = ln L_astrometry
++ w ln L_RV. Each data set fits its own jitter, which already balances the two,
+so 1 is the right value unless you want to see how much the solution leans on
+one data set.
+
+The runs are stored as solutions marked *RV+astrom.*; the **Radial velocity**
+tab shows the RVs folded on the selected one, the companion's dashed.
+
+Each solution's RV orbit is also added to the star's RV curve as an ordinary
+eccentric RV fit, method `rv_astrometry#<rank>`, so it shows with the RV points
+and fits like any other. It takes P, e, K₁, K₂, γ, ω and the periastron phase of
+the orbit shown, the curve the **Radial velocity** tab draws, with the 15.9 to
+84.1 % ranges as errors. When the run's most probable solution is adopted and
+the star has no best RV fit yet, its RV fit becomes the best one. **Delete
+run** deletes these RV fits too.
+
+This is how to get inclinations for long-period RV binaries, where the light
+curve has no eclipse to offer. The parameter table adds:
+
+| Parameter | Meaning |
+|---|---|
+| K, γ, ω (RV) | RV semi-amplitude, systemic velocity, argument of periastron |
+| ω_ast − ω_RV | difference between the astrometric and the RV ω, modulo 180°. Close to 0 when the astrometric signal is the RV orbit; a clear offset means it is not the same orbit |
+| Ω (0-360°) | the node over the full circle: the RV ω decides between Ω and Ω+180° (assuming the photocentre moves with the RV star) |
+| a₁ sin i | the RV star's projected orbit |
+| a₀ if dark | the photocentre orbit expected for a dark companion, a₁ ϖ |
+| D | a₀ / a₀(dark): 1 for a dark companion, below 1 when the companion contributes light |
+| f(M) RV | the spectroscopic mass function |
+| M₂ (RV + astrometric i) | SB1: the companion mass from the RV mass function and the astrometric inclination, for the M₁ entered. It does not depend on the companion's light |
+| K₂, q = M₂/M₁ | SB2: the companion's semi-amplitude and the mass ratio K₁/K₂ |
+| M₁, M₂ (SB2 + i) | SB2: both dynamical masses, M₁,₂ sin³i = 1.0361·10⁻⁷ (1−e²)^1.5 (K₁+K₂)² K₂,₁ P |
+| Companion G-band light fraction | SB2: β = f (1 − D) with f = M₂/(M₁+M₂), from the photocentre's size against the RV star's orbit |
+
+ΔBIC of a joint solution answers a narrower question than in the search: is
+there an astrometric orbit at the RV orbit (four extra parameters, A, B, F, G)?
+The verdict also gives the corresponding p-value. A joint solution is adopted
+when its ΔBIC exceeds 10, unless an orbit with a different period (more than
+5 %) is adopted.
+
+## In the star table
+
+The adopted solution is copied to the star as `astrom_*` fields (period, e,
+T_p, a₀, i, ω, Ω, parallax and mass function, each with errors), together with
+`astrom_delta_bic`, `astrom_n_transits` (set whenever the star has epoch
+astrometry) and `astrom_best_delta_bic` (the best ΔBIC of the latest search,
+adopted or not). The **Astrometric Orbit** column preset shows the main ones.
+
+## Many stars at once
+
+**Analysis > Calculate Astrometric Solutions** searches all, the filtered or
+the selected stars of a project. It downloads the DR4 epoch astrometry of
+stars that have none stored (several stars per archive request, a few requests
+at a time) and searches each star as soon as its transits arrive. Results are
+stored as they come in, so cancelling keeps what is finished.
+
+- **Effort**: the sampler settings, as in the single-star window. Quick
+  takes one to two seconds per star.
+- **Skip stars already searched**: leaves out stars that have a search run.
+- **Download stored epoch astrometry again**: replaces stored transits; your
+  transit exclusions are kept.
+- **Adopt significant orbits**: adopts the most probable solution when its
+  ΔBIC exceeds 10 and the star has no adopted orbit yet.
+
+The report groups the stars: orbit adopted, significant but not adopted, weak
+orbit (0 < ΔBIC ≤ 10), single star preferred (ΔBIC ≤ 0), no DR4 epoch
+astrometry, too few transits, and failures. In the star table, the
+**Astrometric Orbit** column preset shows the adopted orbit and the best ΔBIC
+of the latest search: below 0 the single-star model fits better.
+
 ## Agents and Python
 
 The agent tools are `fetch_astrometry`, `import_astrometry_votable`,
 `get_astrometry` (transits, single-star solution with correlations, 2-D
 positions with covariances), `run_astrometry_mcmc` (a job; poll it with
-`get_job`), `list_astrometry_fits`, `set_best_astrometry_fit`,
+`get_job`; `with_rv: true` runs the joint search with the RVs, `rv_weight`
+sets w, `k_max_factor` the RV amplitude bound, `rv_search: false` only
+refines the best RV orbit), `list_astrometry_fits`, `set_best_astrometry_fit`,
 `delete_astrometry_fit` and `set_astrometry_transits_active`.
 
 ```python

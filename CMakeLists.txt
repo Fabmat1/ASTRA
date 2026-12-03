@@ -403,8 +403,10 @@ set(ASTRA_CORE_SOURCES
     src/astrometry/EpochAstrometry.cpp
     src/astrometry/AstrometricModel.cpp
     src/astrometry/AstrometryMCMC.cpp
+    src/astrometry/JointRvFit.cpp
     src/astrometry/AstrometryFit.cpp
     src/astrometry/AstrometryService.cpp
+    src/astrometry/AstrometryBulk.cpp
 
     # fitting
     src/fitting/ElementAbundances.cpp
@@ -490,6 +492,7 @@ set(ASTRA_CORE_SOURCES
     src/rv/PeriodogramRecord.cpp
     src/rv/PeriodogramSettings.cpp
     src/rv/RVDetectability.cpp
+    src/rv/RVCellFit.cpp
     src/rv/RVErrorMC.cpp
     src/rv/RVMCMC.cpp
     src/rv/RVTableGuess.cpp
@@ -594,8 +597,10 @@ set(ASTRA_CORE_HEADERS
     src/astrometry/EpochAstrometry.h
     src/astrometry/AstrometricModel.h
     src/astrometry/AstrometryMCMC.h
+    src/astrometry/JointRvFit.h
     src/astrometry/AstrometryFit.h
     src/astrometry/AstrometryService.h
+    src/astrometry/AstrometryBulk.h
 
     # fitting
     src/fitting/ElementAbundances.h
@@ -683,6 +688,7 @@ set(ASTRA_CORE_HEADERS
     src/rv/PeriodogramRecord.h
     src/rv/PeriodogramSettings.h
     src/rv/RVDetectability.h
+    src/rv/RVCellFit.h
     src/rv/RVErrorMC.h
     src/rv/RVMCMC.h
     src/rv/RVTableGuess.h
@@ -790,6 +796,7 @@ set(ASTRA_UI_SOURCES
     src/evolution/ui/TrackBulkDialog.cpp
     src/evolution/ui/TrackFitDialog.cpp
     src/astrometry/ui/AstrometryDialog.cpp
+    src/astrometry/ui/AstrometryBulkDialog.cpp
     src/evolution/ui/TrackFolderWidget.cpp
     src/evolution/ui/TrackPlots.cpp
     src/evolution/ui/TrackRunSetupWidget.cpp
@@ -941,6 +948,7 @@ set(ASTRA_UI_HEADERS
     src/evolution/ui/TrackBulkDialog.h
     src/evolution/ui/TrackFitDialog.h
     src/astrometry/ui/AstrometryDialog.h
+    src/astrometry/ui/AstrometryBulkDialog.h
     src/evolution/ui/TrackFolderWidget.h
     src/evolution/ui/TrackPlots.h
     src/evolution/ui/TrackRunSetupWidget.h
@@ -1834,6 +1842,7 @@ if(BUILD_TESTING)
             tests/unit/db/track_fits.cpp
             tests/unit/db/astrometry.cpp
             tests/unit/astrometry/astrometric_model.cpp
+            tests/unit/astrometry/astrometry_bulk.cpp
             tests/unit/remote/batch_settings.cpp
             tests/unit/remote/slurm_limits.cpp
             tests/unit/remote/batch_service.cpp
