@@ -481,7 +481,10 @@ for VARIANT in "${VARIANTS[@]}"; do
   if [[ "${TARGET_ARCH}" == "arm64" ]]; then
     ASTRA_MARCH=""
     LCURVE_MARCH="armv8-a"
-    ISA_ARGS=()
+    # MSYS2's OpenBLASConfig.cmake calls enable_language(Fortran), which fails
+    # without a Fortran compiler. GAEL (the only user) then finds libopenblas
+    # and cblas.h directly.
+    ISA_ARGS=(-DCMAKE_DISABLE_FIND_PACKAGE_OpenBLAS=ON)
   else
     ASTRA_MARCH="${VARIANT}"
     LCURVE_MARCH="${VARIANT}"

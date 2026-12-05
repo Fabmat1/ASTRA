@@ -28,6 +28,10 @@ on:
         description: "Attach the result to this existing release tag (e.g. v0.7.0). Leave empty to only keep the artifact."
         required: false
         default: ""
+      attach_arch:
+        description: "Attach only this architecture's installer (x86_64 or arm64). Leave empty to attach both."
+        required: false
+        default: ""
   # Automatic on version tags: pushing v0.7.2 builds astra-0.7.2-x86_64-setup.exe
   # and astra-0.7.2-arm64-setup.exe and attaches both to the release for that tag.
   push:
@@ -194,7 +198,9 @@ jobs:
       # On tag pushes, and on a manual run that named a release tag: attach the
       # installer to that release (creating it if it doesn't exist yet).
       - name: Attach to GitHub release
-        if: steps.ver.outputs.tag != ''
+        if: >-
+          steps.ver.outputs.tag != '' &&
+          (!github.event.inputs.attach_arch || github.event.inputs.attach_arch == matrix.arch)
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
