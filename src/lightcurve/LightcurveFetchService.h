@@ -117,6 +117,10 @@ private:
         bool                       cancelRequested = false;
         LightcurveFetcher*         fetcher         = nullptr;
         QByteArray                 buffer;
+        /// Id lightcurvequery writes its output under. It equals
+        /// info.gaiaId unless lightcurvequery remapped a Gaia DR3 id to
+        /// its DR4 counterpart (stars not yet refreshed to DR4).
+        QString                    outputId;
     };
 
     enum class Availability { Unknown, Checking, Ok, Bad };
@@ -131,7 +135,7 @@ private:
     void failQueued(const QString& reason);
     void appendNote(Session* s, const QString& text);
     void appendOutput(Session* s, const QByteArray& chunk);
-    void clearReattemptFiles(Session* s);
+    void clearReattemptFiles(Session* s, const QString& outputId);
     QString importResults(Session* s);
     void emitProgress();
 

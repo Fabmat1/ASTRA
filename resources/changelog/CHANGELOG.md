@@ -21,6 +21,14 @@
     implemented.
 -->
 
+## v0.12.1 (2026-12-05)
+
+### Added
+- Astrometric orbits for many stars at once, joint fits with RVs, orbit columns in the star table.
+
+### Changed
+- Light-curve fetching uses Gaia DR4.
+
 ## v0.12.0 (2026-12-02)
 
 ### Added

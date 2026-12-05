@@ -10,6 +10,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QTextStream>
 
 #include <cmath>
@@ -385,6 +386,27 @@ void LightcurveFetchService::startSession(Session* s)
             this, [this, id](const QByteArray& chunk) {
         if (Session* s = find(id)) appendOutput(s, chunk);
     });
+    // lightcurvequery >= 0.3.0 maps Gaia DR3 ids that changed in DR4 to the
+    // DR4 id and writes its output under that one; it says so in a line
+    // "Gaia DR3 <old> -> Gaia DR4 <new> (...)". Follow it there.
+    s->outputId = s->info.gaiaId;
+    connect(s->fetcher, &LightcurveFetcher::logLine,
+            this, [this, id](const QString& line) {
+        static const QRegularExpression ansi(QStringLiteral("\\x1B\\[[0-9;]*[A-Za-z]"));
+        static const QRegularExpression remap(
+            QStringLiteral("Gaia DR3 (\\d+)\\s+\\S+\\s+Gaia DR4 (\\d+)"));
+        Session* s = find(id);
+        if (!s || !line.contains(QLatin1String("Gaia DR4"))) return;
+        const auto m = remap.match(QString(line).remove(ansi));
+        if (!m.hasMatch() || m.captured(1) != s->info.gaiaId) return;
+        const QString dr4 = m.captured(2);
+        if (dr4 == s->outputId) return;
+        s->outputId = dr4;
+        appendNote(s, tr("Gaia DR3 %1 is Gaia DR4 %2 here; reading results from lightcurves/%2")
+                          .arg(s->info.gaiaId, dr4));
+        if (s->reattempt)
+            clearReattemptFiles(s, dr4);
+    });
     connect(s->fetcher, &LightcurveFetcher::finished,
             this, [this, id](int code, bool ok) {
         if (Session* s = find(id)) finalizeSession(s, code, ok);
@@ -401,7 +423,7 @@ void LightcurveFetchService::startSession(Session* s)
     });
 
     if (s->reattempt)
-        clearReattemptFiles(s);
+        clearReattemptFiles(s, s->info.gaiaId);
 
     s->info.state = State::Running;
     appendNote(s, tr("Fetching %1 for Gaia DR4 %2%3")
@@ -416,9 +438,9 @@ void LightcurveFetchService::startSession(Session* s)
     s->fetcher->start(s->info.gaiaId, s->opt);
 }
 
-void LightcurveFetchService::clearReattemptFiles(Session* s)
+void LightcurveFetchService::clearReattemptFiles(Session* s, const QString& outputId)
 {
-    const auto expected = s->fetcher->expectedOutputFiles(s->info.gaiaId);
+    const auto expected = s->fetcher->expectedOutputFiles(outputId);
     for (const QString& src : s->opt.sources) {
         const QString path = expected.value(src);
         if (!path.isEmpty() && QFile::exists(path)) {
@@ -432,7 +454,7 @@ void LightcurveFetchService::clearReattemptFiles(Session* s)
     // Per-source preview / aux files, so stale ones don't get shown for
     // sources whose fetch fails.
     const QString prevDir = QDir(workingDir()).absoluteFilePath(
-        QString("lightcurves/%1").arg(s->info.gaiaId));
+        QString("lightcurves/%1").arg(outputId));
     QStringList auxFiles;
     if (s->opt.sources.contains("TESS"))
         auxFiles << "tess_preview.png" << "tess_crowdsap.txt";
@@ -515,7 +537,8 @@ QString LightcurveFetchService::importResults(Session* s)
 
     LightcurveFetcher probe; // only used for path resolution
     probe.setWorkingDir(workingDir());
-    const auto expected = probe.expectedOutputFiles(s->info.gaiaId);
+    const QString outId = s->outputId.isEmpty() ? s->info.gaiaId : s->outputId;
+    const auto expected = probe.expectedOutputFiles(outId);
 
     auto phot = star->getPhotometry();
     if (!phot) {
@@ -593,7 +616,7 @@ QString LightcurveFetchService::importResults(Session* s)
     {
         const QString crowdFile =
             QDir(workingDir()).absoluteFilePath(
-                QString("lightcurves/%1/tess_crowdsap.txt").arg(s->info.gaiaId));
+                QString("lightcurves/%1/tess_crowdsap.txt").arg(outId));
         if (QFile::exists(crowdFile)) {
             const double v = readCrowdsapFile(crowdFile);
             if (!std::isnan(v)) {
