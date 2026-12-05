@@ -27,6 +27,16 @@
 
 #include <cstdio>
 
+#if defined(Q_OS_WIN)
+#  ifndef NOMINMAX
+#    define NOMINMAX            // else windows.h's min/max shadow std::max below
+#  endif
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#endif
+
 namespace {
 // GitHub repository ASTRA releases live in.
 constexpr const char* kRepoOwner = "Fabmat1";
@@ -83,10 +93,44 @@ QStringList archTokens(const QString& arch)
     return {arch};
 }
 
+/// The machine's own CPU architecture, in QSysInfo's spelling.
+///
+/// QSysInfo::currentCpuArchitecture() cannot be used for this on Windows: its
+/// GetNativeSystemInfo() switch has no ARM64 case and falls back to the
+/// architecture the binary was built for, so the x86_64 build running under
+/// the x64 emulation of Windows on ARM is told "x86_64" and never sees the
+/// native installer. IsWow64Process2() reports the real machine to emulated
+/// and native processes alike. It is looked up at run time rather than linked
+/// so that a build started on a Windows older than 10 1709, which lacks it,
+/// still starts and falls back to Qt's answer.
+QString hostCpuArchitecture()
+{
+#if defined(Q_OS_WIN)
+    using IsWow64Process2Fn = BOOL(WINAPI*)(HANDLE, USHORT*, USHORT*);
+    if (HMODULE kernel32 = ::GetModuleHandleW(L"kernel32.dll")) {
+        // Through void*: a direct cast between function pointer types draws
+        // -Wcast-function-type from GCC.
+        const auto isWow64Process2 = reinterpret_cast<IsWow64Process2Fn>(
+            reinterpret_cast<void*>(::GetProcAddress(kernel32, "IsWow64Process2")));
+        USHORT processMachine = 0;
+        USHORT nativeMachine = 0;
+        if (isWow64Process2
+            && isWow64Process2(::GetCurrentProcess(), &processMachine, &nativeMachine)) {
+            switch (nativeMachine) {
+            case IMAGE_FILE_MACHINE_ARM64: return QStringLiteral("arm64");
+            case IMAGE_FILE_MACHINE_AMD64: return QStringLiteral("x86_64");
+            default: break;
+            }
+        }
+    }
+#endif
+    return QSysInfo::currentCpuArchitecture();
+}
+
 /// The architecture tokens this machine accepts in an asset name.
 QStringList hostArchTokens()
 {
-    return archTokens(QSysInfo::currentCpuArchitecture());
+    return archTokens(hostCpuArchitecture());
 }
 
 /// The tokens of the architecture this binary was built for, when that is not
@@ -95,7 +139,7 @@ QStringList hostArchTokens()
 QStringList emulatedArchTokens()
 {
     const QString build = QSysInfo::buildCpuArchitecture();
-    if (build == QSysInfo::currentCpuArchitecture())
+    if (build == hostCpuArchitecture())
         return {};
     return archTokens(build);
 }
@@ -496,12 +540,14 @@ void UpdateManager::onReleaseReply(QNetworkReply* reply, bool respectSkip)
     info.version = nums.join('.');
 
     // Locate this platform's asset: the .AppImage on Linux, the .dmg on macOS,
-    // and only when its name matches this machine's architecture (an arm64 .dmg
-    // is useless on an Intel Mac). Assets without any arch marker are accepted
-    // when they are the only candidate. A native asset always wins; failing
-    // that, one for the architecture this binary itself was built for is taken,
-    // since the copy that is running proves the machine can run it. That is the
-    // x86_64 Windows installer on an ARM machine, where it is the only one.
+    // the setup .exe on Windows, and only when its name matches this machine's
+    // architecture (an arm64 .dmg is useless on an Intel Mac). Assets without
+    // any arch marker are accepted when they are the only candidate. A native
+    // asset always wins; failing that, one for the architecture this binary
+    // itself was built for is taken, since the copy that is running proves the
+    // machine can run it. On Windows on ARM that moves an emulated x86_64
+    // install onto the arm64 installer, which installs over it in place, and
+    // keeps it on the x86_64 one for a release that has no arm64 installer.
     {
         const QStringList archs = hostArchTokens();
         const QStringList emulatedArchs = emulatedArchTokens();
@@ -554,7 +600,7 @@ void UpdateManager::onReleaseReply(QNetworkReply* reply, bool respectSkip)
             LOG_INFO("UpdateManager",
                      QString("Release %1 has no %2 asset for %3 (assets: %4)")
                          .arg(info.tagName, QLatin1String(kPackageSuffix),
-                              QSysInfo::currentCpuArchitecture(),
+                              hostCpuArchitecture(),
                               assetNames.join(", ")));
         }
     }
@@ -627,7 +673,7 @@ void UpdateManager::downloadAndInstall(const UpdateInfo& info)
     if (!info.hasPackage()) {
         emit installFailed(tr("This release has no %1 asset for %2 to download.")
                                .arg(QLatin1String(kPackageSuffix),
-                                    QSysInfo::currentCpuArchitecture()));
+                                    hostCpuArchitecture()));
         return;
     }
 

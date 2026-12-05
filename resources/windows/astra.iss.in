@@ -5,10 +5,20 @@
 ; fail on the unsubstituted paths, which is the intent -- the staged tree only
 ; exists after the build script has deployed the DLL closure into it.
 ;
-; One installer for every machine. It carries ASTRA compiled for several
-; x86-64 levels (ASTRA_WIN_VARIANTS in build-windows.sh), probes the CPU before
-; copying anything, and installs the fastest build that CPU can run. See the
-; [Code] section at the end.
+; Two installers come out of this one script, selected by TargetArch:
+;
+;   x64    One installer for every Intel/AMD machine. It carries ASTRA compiled
+;          for several x86-64 levels (ASTRA_WIN_VARIANTS in build-windows.sh),
+;          probes the CPU before copying anything, and installs the fastest
+;          build that CPU can run. See the [Code] section at the end.
+;   arm64  The native Windows on ARM build: one payload, no probe.
+;
+; Both share AppId and layout, so either one installs over a copy the other
+; left, which is how an x86_64 ASTRA on an ARM machine moves to the native
+; build. What the other architecture installed and this one does not is left
+; in place, inert: no binary of this build imports those DLLs, and Qt 6 checks
+; a plugin's machine type and skips one built for another processor. The
+; uninstaller still removes them, since it reads the log of both installs.
 ;
 ; The installer is per-user by default (PrivilegesRequired=lowest), so a
 ; researcher on a managed university machine can install ASTRA without an admin
@@ -19,7 +29,10 @@
 #define AppPublisher  "Fabian Mattig"
 #define AppURL        "https://github.com/Fabmat1/ASTRA"
 #define AppExeName    "ASTRA.exe"
-; The x86-64 levels packed into this installer, space separated.
+; "x64" or "arm64": the processor architecture of the builds inside.
+#define TargetArch    "@ARCH@"
+; The builds packed into this installer, space separated: x86-64 levels for
+; x64, "arm64" for arm64.
 #define Variants      "@VARIANTS@"
 
 [Setup]
@@ -41,13 +54,20 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 
-; ASTRA is a 64-bit x86 program. x64compatible is every Windows that can run
-; one: x64 itself, and ARM64 Windows 11 through its x64 emulation. 32-bit
-; Windows and ARM64 Windows 10 (which emulates 32-bit x86 only) are refused
-; here with Setup's own message. Which x86-64 level gets installed is decided
-; per machine in [Code].
+#if TargetArch == "arm64"
+; Native ARM64: Windows on ARM only. Install mode matters for {autopf} and the
+; registry view; 64-bit mode puts it where the x64 installer puts its copy.
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+#else
+; The x64 build is a 64-bit x86 program. x64compatible is every Windows that
+; can run one: x64 itself, and ARM64 Windows 11 through its x64 emulation.
+; 32-bit Windows and ARM64 Windows 10 (which emulates 32-bit x86 only; it runs
+; the arm64 installer instead) are refused here with Setup's own message.
+; Which x86-64 level gets installed is decided per machine in [Code].
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#endif
 ; Qt 6 does not run below Windows 10 1809. Refusing here names the reason; the
 ; alternative is a missing-entry-point dialog on first launch.
 MinVersion=10.0.17763
@@ -72,10 +92,13 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
+#if TargetArch == "x64"
 ; The CPU probe, run from the temp directory by InitializeSetup and never
 ; installed. It has to stay the first entry: with solid compression, reaching a
-; file means decompressing everything stored before it.
+; file means decompressing everything stored before it. x64 only: it reads x86
+; CPUID, and the arm64 installer has one build and nothing to choose between.
 Source: "@PROBE@"; Flags: dontcopy
+#endif
 ; Everything the variants have in common: Qt, the runtime DLLs, all the data.
 ; build-windows.sh ran windeployqt and resolved the DLL closure for each
 ; variant, then moved the files that came out identical in all of them here.
@@ -117,6 +140,10 @@ Type: dirifempty; Name: "{app}"
 //
 // A probe that cannot run counts as level 1: the slow build that works beats
 // the fast one that might not.
+//
+// The arm64 installer carries the single build "arm64" and installs it without
+// a probe; /VARIANT=arm64 is accepted there too, so the same command line
+// works against either installer.
 const
   BuiltVariants = '{#Variants}';
   // Not written inline where it is used: a line that starts with a character
@@ -139,6 +166,11 @@ end;
 
 function VariantLabel(const Name: String): String;
 begin
+  if Name = 'arm64' then
+  begin
+    Result := Name + ' (native Windows on ARM)';
+    Exit;
+  end;
   case VariantLevel(Name) of
     1: Result := Name + ' (any 64-bit processor)';
     2: Result := Name + ' (SSE4.2)';
@@ -178,6 +210,7 @@ begin
     Result := PopVariant(Rest) = Name;
 end;
 
+#if TargetArch == "x64"
 function ProbeCpuLevel: Integer;
 var
   ExitCode: Integer;
@@ -202,14 +235,18 @@ begin
   else
     Result := ExitCode - 10;
 end;
+#endif
 
 // Sets ChosenVariant and ChosenReason. On failure ChosenVariant is empty and
 // ChosenReason is the message to show.
 procedure ChooseVariant;
 var
-  Rest, Name, Forced: String;
+  Rest, Forced: String;
+#if TargetArch == "x64"
+  Name: String;
   Level, CpuLevel, Best: Integer;
   WantLowest: Boolean;
+#endif
 begin
   ChosenVariant := '';
 
@@ -228,6 +265,13 @@ begin
     Exit;
   end;
 
+#if TargetArch == "arm64"
+  // One build, and ArchitecturesAllowed=arm64 has already made sure this is
+  // a machine it runs on.
+  Rest := BuiltVariants;
+  ChosenVariant := PopVariant(Rest);
+  ChosenReason := 'the native build for this ARM64 processor';
+#else
   CpuLevel := ProbeCpuLevel;
   WantLowest := IsArm64;
   Best := 0;
@@ -255,6 +299,7 @@ begin
   else
     ChosenReason := 'the fastest build this processor supports (x86-64 level ' +
       IntToStr(CpuLevel) + ')';
+#endif
 end;
 
 function InitializeSetup: Boolean;

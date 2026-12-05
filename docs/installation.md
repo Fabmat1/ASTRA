@@ -60,28 +60,41 @@ and drag ASTRA into your Applications folder.
 
 ## Windows (64-bit)
 
-Download the `astra-<version>-x86_64-setup.exe` from the
-[latest release](https://github.com/Fabmat1/ASTRA/releases/latest) and run it.
+Download the installer for your processor from the
+[latest release](https://github.com/Fabmat1/ASTRA/releases/latest) and run it:
+
+- `astra-<version>-x86_64-setup.exe` for Intel and AMD processors,
+- `astra-<version>-arm64-setup.exe` for Windows 11 on ARM (Snapdragon and similar).
+
+If you are not sure which one you have, open **Settings → System → About**:
+*System type* reads "x64-based processor" or "ARM-based processor".
+
 The installer is per-user by default, so it needs no administrator rights;
 choose to elevate during setup if you would rather install into
 `C:\Program Files`.
 
-The one installer covers every supported machine:
+| System | Installer | What gets installed |
+|---|---|---|
+| Windows 10 (1809 or later) or Windows 11, Intel/AMD processor with AVX2 (roughly 2013 and newer) | `x86_64` | the AVX2 build (`x86-64-v3`) |
+| The same, on an older processor or a budget one without AVX2 (many Pentium, Celeron and Atom chips) | `x86_64` | the baseline build (`x86-64`), which needs nothing beyond a 64-bit processor |
+| Windows 11 on ARM | `arm64` | the native ARM build (`arm64`) |
 
-| System | What gets installed |
-|---|---|
-| Windows 10 (1809 or later) or Windows 11, Intel/AMD processor with AVX2 (roughly 2013 and newer) | the AVX2 build (`x86-64-v3`) |
-| The same, on an older processor or a budget one without AVX2 (many Pentium, Celeron and Atom chips) | the baseline build (`x86-64`), which needs nothing beyond a 64-bit processor |
-| Windows 11 on ARM (Snapdragon and similar) | the baseline build, run through Windows' built-in x64 emulation |
+The `x86_64` installer checks the processor itself and picks the build; the
+*Ready to Install* page names the one it chose, and so does **Help → About
+ASTRA** afterwards. Both of its builds have the same features. The baseline
+one can be slower in the fitting code. In-app updates go through the same
+installer, so they keep choosing correctly, also after a move to a different
+computer.
 
-The installer checks the processor itself and picks the build; the *Ready to
-Install* page names the one it chose, and so does **Help → About ASTRA** afterwards.
-Both builds have the same features. The baseline one can be slower in the
-fitting code. In-app updates go through the same installer, so
-they keep choosing correctly, also after a move to a different computer.
+The `x86_64` installer also runs on Windows 11 on ARM, through Windows'
+built-in x64 emulation, but the native build is faster. A copy installed that
+way switches to the native build through its in-app updates (one from before
+the `arm64` installer existed takes one ordinary update first), or right away
+if you run the `arm64` installer over it. Your data and settings stay where
+they are either way.
 
-32-bit Windows, Windows 8.1 and older, and Windows 10 on ARM (which cannot run
-64-bit x86 programs) are not supported.
+32-bit Windows and Windows 8.1 and older are not supported. Windows 10 on ARM
+can start the `arm64` installer but has not been tested.
 
 ??? note "Forcing a build"
     To install a specific build regardless of the processor, for example to
@@ -108,7 +121,8 @@ Everything ASTRA links is bundled, including the `lcurve` fitting binaries and
     The installer is not code-signed, so SmartScreen shows a
     *Windows protected your PC* warning the first time. Choose **More info →
     Run anyway**. Verify the download against the published
-    `astra-<version>-x86_64-setup.exe.sha256` if you want to be certain:
+    `astra-<version>-x86_64-setup.exe.sha256` (or `-arm64-`) if you want
+    to be certain:
     ```powershell
     Get-FileHash .\astra-0.7.2-x86_64-setup.exe -Algorithm SHA256
     ```

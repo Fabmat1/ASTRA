@@ -1,15 +1,20 @@
-name: Windows build (x86_64)
+name: Windows build
 
-# Third release target alongside the .AppImage and the .dmg. Everything happens
-# inside MSYS2 UCRT64 (mingw-w64 GCC): GAEL declares `LANGUAGES C CXX Fortran`,
-# and MSVC has no Fortran compiler, so a Visual Studio build cannot even
-# configure. build-windows.sh does the actual work and is the same script a
-# developer runs locally, so what ships is what was tested.
+# Third release target alongside the .AppImage and the .dmg, as two installers,
+# one per processor architecture. Everything happens inside MSYS2: GAEL
+# declared `LANGUAGES C CXX Fortran` when this was set up, and MSVC has no
+# Fortran compiler, so a Visual Studio build could not even configure.
+# build-windows.sh does the actual work and is the same script a developer
+# runs locally, so what ships is what was tested.
 #
-# One installer for every 64-bit Windows: the script compiles ASTRA once per
-# x86-64 level in ASTRA_WIN_VARIANTS (default: x86-64-v3 for AVX2 machines and
-# plain x86-64 for older CPUs and x64 emulation on ARM), and the installer
-# picks between them on the target machine. That is two full compiles per run.
+# x86_64  UCRT64 (mingw-w64 GCC) on an x64 runner. One installer for every
+#         x86-64 Windows: the script compiles ASTRA once per x86-64 level in
+#         ASTRA_WIN_VARIANTS (default: x86-64-v3 for AVX2 machines and plain
+#         x86-64 for older CPUs and x64 emulation on ARM), and the installer
+#         picks between them on the target machine. Two full compiles per run.
+# arm64   CLANGARM64 (LLVM clang) on GitHub's Windows on ARM runner, natively:
+#         MSYS2 has no GCC for ARM64, and building on the target architecture
+#         lets the smoke test run what was built. One build, no variants.
 
 on:
   # Manual trigger from the Actions tab — pick any version string.
@@ -23,8 +28,8 @@ on:
         description: "Attach the result to this existing release tag (e.g. v0.7.0). Leave empty to only keep the artifact."
         required: false
         default: ""
-  # Automatic on version tags: pushing v0.7.2 builds
-  # astra-0.7.2-x86_64-setup.exe and attaches it to the release for that tag.
+  # Automatic on version tags: pushing v0.7.2 builds astra-0.7.2-x86_64-setup.exe
+  # and astra-0.7.2-arm64-setup.exe and attaches both to the release for that tag.
   push:
     tags: ["v*"]
 
@@ -33,7 +38,29 @@ permissions:
 
 jobs:
   build:
-    runs-on: windows-2025
+    name: build (${{ matrix.arch }})
+    strategy:
+      # Each architecture publishes its own installer. One failing must not
+      # cancel the other, or a broken arm64 build would also keep the x86_64
+      # installer off the release.
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: windows-2025
+            msystem: UCRT64
+            # Directory and key prefix are the ones this job used before the
+            # arm64 build existed, so its existing cache stays in use. They
+            # must not be a prefix of the arm64 ones: restore-keys matches by
+            # prefix, and an arm64 ccache restored here would only be noise.
+            cache_dir: astra-build-windows
+            cache_key: astra-windows-build
+          - arch: arm64
+            runner: windows-11-arm
+            msystem: CLANGARM64
+            cache_dir: astra-build-windows-arm64
+            cache_key: astra-windows-arm64-build
+    runs-on: ${{ matrix.runner }}
     # A cold run installs the MSYS2 toolchain and builds CCfits from source on
     # top of ASTRA itself, once per variant. Cached runs are much shorter, but
     # ASTRA is a large C++ target and MinGW is not fast.
@@ -44,10 +71,10 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Set up MSYS2 (UCRT64)
+      - name: Set up MSYS2 (${{ matrix.msystem }})
         uses: msys2/setup-msys2@v2
         with:
-          msystem: UCRT64
+          msystem: ${{ matrix.msystem }}
           update: true
           # Deliberately empty: build-windows.sh owns the package list, so
           # there is exactly one place to change it and local builds get the
@@ -59,11 +86,15 @@ jobs:
       # $HOME inside MSYS2 is a path under the installed msys64 tree, not the
       # runner's home, and only the MSYS2 shell can name it portably. Resolving
       # it here keeps the cache step from hard-coding a layout setup-msys2 is
-      # free to change.
+      # free to change. The build gets the same directory as ASTRA_WIN_CACHE,
+      # so the two cannot drift apart.
       - name: Resolve build cache path
         id: cachedir
         shell: msys2 {0}
-        run: echo "dir=$(cygpath -w "$HOME/.cache/astra-build-windows")" >> "$GITHUB_OUTPUT"
+        run: |
+          dir="$HOME/.cache/${{ matrix.cache_dir }}"
+          echo "posix=${dir}" >> "$GITHUB_OUTPUT"
+          echo "dir=$(cygpath -w "${dir}")" >> "$GITHUB_OUTPUT"
 
       # ccache for ASTRA/GAEL/sedfit plus the one-time CCfits source build.
       # Keyed on the SHA so every run saves a fresh entry, with a prefix
@@ -79,8 +110,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ steps.cachedir.outputs.dir }}
-          key: astra-windows-build-${{ github.sha }}
-          restore-keys: astra-windows-build-
+          key: ${{ matrix.cache_key }}-${{ github.sha }}
+          restore-keys: ${{ matrix.cache_key }}-
 
       - name: Resolve version
         id: ver
@@ -107,6 +138,7 @@ jobs:
         env:
           ASTRA_VERSION_OVERRIDE: ${{ steps.ver.outputs.stamp }}
           ASTRA_SKIP_SUBMODULE_UPDATE: "1"
+          ASTRA_WIN_CACHE: ${{ steps.cachedir.outputs.posix }}
         run: ./build-windows.sh "${{ steps.ver.outputs.version }}"
 
       - name: Save ccache + CCfits
@@ -114,12 +146,12 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ steps.cachedir.outputs.dir }}
-          key: astra-windows-build-${{ github.sha }}
+          key: ${{ matrix.cache_key }}-${{ github.sha }}
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: astra-${{ steps.ver.outputs.version }}-x86_64-setup
+          name: astra-${{ steps.ver.outputs.version }}-${{ matrix.arch }}-setup
           path: |
             astra-*-setup.exe
             astra-*-setup.exe.sha256
@@ -131,6 +163,11 @@ jobs:
       # the in-app update from two older releases, the first whose ASTRA could
       # update itself and the last one built before the installer carried more
       # than one build. A failure here keeps the installer off the release.
+      #
+      # Both are x86_64 installers, also in the arm64 job. That is the update
+      # an ARM machine takes: an x86_64 ASTRA running under emulation updates
+      # onto the arm64 installer once a release has one (hostCpuArchitecture
+      # in src/app/ui/UpdateManager.cpp), installing over the emulated copy.
       - name: Fetch older installers
         shell: bash
         env:
@@ -138,7 +175,7 @@ jobs:
         run: |
           mkdir -p old-installers
           for tag in v0.7.2 v0.10.0; do
-            gh release download "${tag}" --pattern '*-setup.exe' --dir old-installers
+            gh release download "${tag}" --pattern '*-x86_64-setup.exe' --dir old-installers
           done
 
       - name: Smoke-test the installer
@@ -164,8 +201,9 @@ jobs:
           TAG: ${{ steps.ver.outputs.tag }}
         run: |
           gh release create "${TAG}" --verify-tag --generate-notes 2>/dev/null || true
-          # The AppImage and macOS jobs may be creating the same release right
-          # now; wait for whichever attempt won before uploading into it.
+          # The AppImage and macOS jobs, and the other architecture's job in
+          # this matrix, may be creating the same release right now; wait for
+          # whichever attempt won before uploading into it.
           for _ in $(seq 1 12); do
             gh release view "${TAG}" >/dev/null 2>&1 && break
             sleep 5

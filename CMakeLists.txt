@@ -25,8 +25,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # other math constants (used in ~26 of our own translation units) and popen /
 # pclose (used by SEDplusplus) all vanish. Suppressing them one macro at a time
 # means patching submodules we do not own, so Windows gets gnu++20 instead.
-# That is still a single dialect for the whole Windows build -- GCC either way,
-# same ABI -- which is what this setting is actually protecting.
+# That is still a single dialect for the whole Windows build -- one compiler
+# either way (GCC for x86_64, clang for ARM64), same ABI -- which is what this
+# setting is actually protecting.
 if(WIN32)
     set(ASTRA_CXX_EXTENSIONS ON)
 else()
@@ -64,6 +65,12 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64|i[3-6]86)$")
     # definition would recompile everything whenever the baseline changes.
     set_source_files_properties(src/app/ui/MainWindow.cpp PROPERTIES
         COMPILE_DEFINITIONS "ASTRA_BUILD_ISA=\"${ASTRA_X86_MARCH}\"")
+elseif(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|arm64|aarch64)$")
+    # The native Windows on ARM build (build-windows.sh in a CLANGARM64 shell),
+    # named as its installer names it, so the About box tells it apart from the
+    # x86-64 build running under emulation on the same machine.
+    set_source_files_properties(src/app/ui/MainWindow.cpp PROPERTIES
+        COMPILE_DEFINITIONS "ASTRA_BUILD_ISA=\"arm64\"")
 endif()
 
 # MinGW's assembler defaults to the COFF section limit (32767). qcustomplot.cpp
